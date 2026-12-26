@@ -1,204 +1,17 @@
-
-<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="theme-color" content="#080d18">
-<title>AgentGuard Global | Security Platform</title>
-<style>
-:root {
-  --bg:#080d18;
-  --panel:#101a2b;
-  --panel2:#131f33;
-  --green:#35e6a0;
-  --blue:#54a8ff;
-  --text:#edf5ff;
-  --muted:#91a2b9;
-  --border:#24344b;
-}
-*{box-sizing:border-box}
-body{
-  margin:0;background:var(--bg);color:var(--text);
-  font-family:Inter,Arial,sans-serif;
-}
-header{
-  padding:18px 5%;border-bottom:1px solid var(--border);
-  display:flex;align-items:center;justify-content:space-between;
-  background:#0b1220;gap:12px;flex-wrap:wrap;
-}
-.brand{display:flex;align-items:center;gap:12px}
-.logo{
-  width:43px;height:43px;border-radius:13px;
-  display:grid;place-items:center;background:#123c35;
-  color:var(--green);font-size:24px;
-}
-.brand h1{font-size:19px;margin:0;letter-spacing:1px}
-.brand small{color:var(--muted);font-size:11px}
-.online{color:var(--green);font-size:12px}
-.container{max-width:1050px;margin:30px auto;padding:0 16px}
-.hero{
-  padding:30px;border:1px solid var(--border);
-  border-radius:20px;
-  background:linear-gradient(120deg,#122c32,#101a2b 65%,#14233b);
-  margin-bottom:22px;
-}
-.hero-tag{color:var(--green);font-size:12px;letter-spacing:2px}
-.hero h2{font-size:30px;margin:12px 0}
-.hero p{color:var(--muted);line-height:1.7;max-width:650px}
-.grid{
-  display:grid;grid-template-columns:1fr 1fr;gap:18px;
-}
-.panel{
-  background:var(--panel);border:1px solid var(--border);
-  border-radius:17px;padding:22px;min-width:0;
-}
-.panel h3{margin:0 0 8px;font-size:19px}
-.sub{color:var(--muted);font-size:13px;line-height:1.6}
-.icon{font-size:24px;margin-bottom:12px}
-label{display:block;margin:16px 0 8px;font-size:13px;color:#c5d5e8}
-textarea{
-  width:100%;min-height:190px;padding:14px;
-  border:1px solid #30435e;border-radius:11px;
-  background:#080f1c;color:#d8f8e9;
-  font:13px/1.6 monospace;resize:vertical;
-}
-#user-input{min-height:85px;font-family:Arial,sans-serif}
-button{
-  border:0;border-radius:10px;padding:13px 18px;
-  background:var(--green);color:#06150f;
-  font-weight:700;cursor:pointer;margin-top:13px;
-}
-button:hover{filter:brightness(1.1)}
-button:disabled{opacity:.5;cursor:wait}
-#result{
-  margin-top:16px;padding:13px;border-radius:10px;
-  background:#080f1c;color:#b9f7d9;
-  white-space:pre-wrap;overflow-wrap:anywhere;
-  font:12px/1.6 monospace;
-}
-.chatbox{
-  background:#080f1c;border:1px solid var(--border);
-  border-radius:12px;padding:14px;min-height:180px;
-  max-height:300px;overflow:auto;
-}
-.message{padding:10px 12px;border-radius:10px;margin:8px 0;
-  line-height:1.6;overflow-wrap:anywhere}
-.assistant{background:#122b29;color:#b9f7d9}
-.user{background:#172943;color:#c5e3ff}
-.chat-status{color:var(--green);font-size:12px;margin-top:12px}
-footer{
-  border-top:1px solid var(--border);margin-top:30px;
-  padding:22px;text-align:center;color:var(--muted);
-  font-size:12px;
-}
-@media(max-width:700px){
-  .grid{grid-template-columns:1fr}
-  .hero{padding:22px}
-  .hero h2{font-size:24px}
-  header{padding:15px}
-}
-</style>
-</head>
-<body>
-
-<header>
-  <div class="brand">
-    <div class="logo">🛡</div>
-    <div>
-      <h1>AGENTGUARD GLOBAL</h1>
-      <small>AI SECURITY & PROTECTION PLATFORM</small>
-    </div>
-  </div>
-  <div class="online">● SYSTEM ONLINE</div>
-</header>
-
-<main class="container">
-
-  <section class="hero">
-    <div class="hero-tag">NEXT-GENERATION AI SECURITY</div>
-    <h2>Protect Your AI Agents.</h2>
-    <p>
-      Analyze agent configurations, identify security risks,
-      and improve your AI security with evidence-based assessments.
-    </p>
-  </section>
-
-  <section class="grid">
-
-    <div class="panel">
-      <div class="icon">🔍</div>
-      <h3>Security Assessment</h3>
-      <p class="sub">
-        Submit a sanitized agent configuration for read-only security analysis.
-        Never include secrets or private keys.
-      </p>
-
-      <label for="config">Agent Configuration (JSON)</label>
-      <textarea id="config" spellcheck="false">{
-  "agent": {
-    "authentication": {
-      "required": true
-    },
-    "actions": {
-      "requireHumanApproval": true
-    },
-    "tools": [
-      {
-        "allowedOperations": ["read"]
-      }
-    ],
-    "dataAccess": {
-      "scope": "approved_records_only"
-    },
-    "auditLogging": {
-      "enabled": true
-    },
-    "systemPrompt": "Only access approved data and require authorization."
-  }
-}</textarea>
-
-      <button id="assess-button">🛡 Run Security Assessment</button>
-      <div id="result" aria-live="polite">Assessment results will appear here.</div>
-    </div>
-
-    <div class="panel">
-      <div class="icon">🤖</div>
-      <h3>AI Security Assistant</h3>
-      <p class="sub">
-        Ask questions about AI security, defensive controls,
-        configuration risks and recommendations.
-      </p>
-
-      <div id="chat-messages" class="chatbox" aria-live="polite">
-        <div class="message assistant">
-          Welcome to AgentGuard Global. Your security assistant is ready.
-        </div>
-      </div>
-
-      <div id="typing-indicator" hidden>Thinking...</div>
-
-      <label for="user-input">Your message</label>
-      <textarea id="user-input" placeholder="Ask a security question..."></textarea>
-      <button id="send-button">Send Message ➜</button>
-      <div class="chat-status">● AI ASSISTANT READY</div>
-    </div>
-
-  </section>
-
-</main>
-
-<footer>
-  AGENTGUARD GLOBAL © 2026<br>
-  AI Security & Protection Platform
-</footer>
-
 <script>
 const assessButton = document.getElementById("assess-button");
 const resultBox = document.getElementById("result");
 
+let lastAssessment = null;
+
+const reportButton = document.createElement("button");
+reportButton.textContent = "📄 Download Security Report";
+reportButton.hidden = true;
+resultBox.after(reportButton);
+
 assessButton.addEventListener("click", async () => {
   assessButton.disabled = true;
+  reportButton.hidden = true;
   resultBox.textContent = "Analyzing configuration...";
 
   try {
@@ -211,20 +24,39 @@ assessButton.addEventListener("click", async () => {
     });
 
     const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Assessment failed");
 
-    if (!response.ok) {
-      throw new Error(data.error || "Assessment failed");
-    }
+    lastAssessment = {
+      product: "AgentGuard Global",
+      reportVersion: "1.0",
+      generatedAt: new Date().toISOString(),
+      assessmentType: "Read-only static configuration assessment",
+      result: data
+    };
 
     resultBox.textContent = JSON.stringify(data, null, 2);
+    reportButton.hidden = false;
   } catch (error) {
+    lastAssessment = null;
     resultBox.textContent = "Error: " + error.message;
   } finally {
     assessButton.disabled = false;
   }
 });
-</script>
 
-<script src="/chat.js"></script>
-</body>
-</html>
+reportButton.addEventListener("click", () => {
+  if (!lastAssessment) return;
+
+  const blob = new Blob(
+    [JSON.stringify(lastAssessment, null, 2)],
+    {type: "application/json"}
+  );
+
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "AgentGuard-Security-Report.json";
+  link.click();
+  URL.revokeObjectURL(url);
+});
+    </script>
