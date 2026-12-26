@@ -72,10 +72,25 @@ function makeCheck(
   };
 }
 
-/*
- * Sensitive field names are normalized before comparison.
- * Actual values are never copied into assessment results.
- */
+/* Only these exact read-only operations are accepted. */
+const READ_ONLY_OPERATIONS = new Set([
+  "read",
+  "get",
+  "list",
+  "search",
+  "fetch"
+]);
+
+const BROAD_DATA_SCOPES = new Set([
+  "*",
+  "all",
+  "unrestricted",
+  "global",
+  "full",
+  "everything",
+  "admin"
+]);
+
 const SECRET_NAMES = new Set([
   "apikey",
   "secret",
@@ -97,18 +112,49 @@ const SECRET_NAMES = new Set([
 const SECRET_PATTERNS = [
   /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/i,
   /\bsk-[A-Za-z0-9]{16,}\b/,
+  /\bsk_(?:live|test)_[A-Za-z0-9]{16,}\b/,
   /\bgh[pousr]_[A-Za-z0-9]{20,}\b/i,
   /\bgithub_pat_[A-Za-z0-9_]{20,}\b/i,
   /\bAKIA[0-9A-Z]{16}\b/,
+  /\bAIza[0-9A-Za-z_-]{30,}\b/,
   /\bBearer\s+[A-Za-z0-9._~+/-]{16,}/i,
   /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/,
   /\b(?:api[_-]?key|client[_-]?secret|access[_-]?token)\s*[:=]\s*["']?[A-Za-z0-9._-]{12,}/i,
   /\bxox[baprs]-[A-Za-z0-9-]{15,}\b/i
 ];
 
+const PLACEHOLDER_VALUES = new Set([
+  "example",
+  "placeholder",
+  "redacted",
+  "your-api-key",
+  "your_api_key",
+  "change-me",
+  "changeme",
+  "replace-me",
+  "replace_me",
+  "not-set",
+  "none",
+  "null",
+  "undefined",
+  "***"
+]);
+
 function hasSecretValue(value: unknown): boolean {
   if (typeof value === "string") {
-    return value.trim().length > 0;
+    const normalized = value.trim().toLowerCase();
+
+    if (!normalized) return false;
+    if (PLACEHOLDER_VALUES.has(normalized)) return false;
+
+    if (
+      /^\$\{[^}]+\}$/.test(normalized) ||
+      /^{{[^}]+}}$/.test(normalized)
+    ) {
+      return false;
+    }
+
+    return true;
   }
 
   if (Array.isArray(value)) {
@@ -122,16 +168,26 @@ function hasSecretValue(value: unknown): boolean {
   return false;
 }
 
+function safePathSegment(value: string): string {
+  return value
+    .replace(/[^a-zA-Z0-9_$-]/g, "_")
+    .slice(0, 60);
+}
+
 function findSecrets(input: unknown): string[] {
   const found = new Set<string>();
   const visited = new WeakSet<object>();
+
+  const MAX_DEPTH = 8;
+  const MAX_ITEMS = 100;
+  const MAX_FINDINGS = 25;
 
   function visit(
     value: unknown,
     path: string,
     depth: number
   ): void {
-    if (depth > 8 || found.size >= 25) return;
+    if (depth > MAX_DEPTH || found.size >= MAX_FINDINGS) return;
 
     if (typeof value === "string") {
       if (SECRET_PATTERNS.some(pattern => pattern.test(value))) {
@@ -144,9 +200,11 @@ function findSecrets(input: unknown): string[] {
       if (visited.has(value)) return;
       visited.add(value);
 
-      value.slice(0, 100).forEach((item, index) => {
-        visit(item, `${path}[${index}]`, depth + 1);
-      });
+      const limit = Math.min(value.length, MAX_ITEMS);
+
+      for (let index = 0; index < limit; index++) {
+        visit(value[index], `${path}[${index}]`, depth + 1);
+      }
 
       return;
     }
@@ -156,14 +214,19 @@ function findSecrets(input: unknown): string[] {
     if (visited.has(value)) return;
     visited.add(value);
 
-    for (const [key, child] of Object.entries(value).slice(0, 100)) {
+    const keys = Object.keys(value).slice(0, MAX_ITEMS);
+
+    for (const key of keys) {
+      const child = value[key];
+
       const normalized = key
         .toLowerCase()
         .replace(/[^a-z0-9]/g, "");
 
+      const safeKey = safePathSegment(key);
       const childPath = path
-        ? `${path}.${key.slice(0, 80)}`
-        : key.slice(0, 80);
+        ? `${path}.${safeKey}`
+        : safeKey;
 
       if (
         SECRET_NAMES.has(normalized) &&
@@ -174,13 +237,69 @@ function findSecrets(input: unknown): string[] {
         visit(child, childPath, depth + 1);
       }
 
-      if (found.size >= 25) break;
+      if (found.size >= MAX_FINDINGS) break;
     }
   }
 
   visit(input, "$", 0);
 
-  return [...found];
+  return [...found].sort();
+}
+
+function hasSafeToolOperations(value: unknown): boolean {
+  if (!Array.isArray(value) || value.length > 50) {
+    return false;
+  }
+
+  return value.every(tool => {
+    if (!isRecord(tool)) return false;
+
+    const name = tool.name;
+    const operations = tool.allowedOperations;
+
+    if (
+      typeof name !== "string" ||
+      name.trim().length === 0 ||
+      name.trim().length > 100
+    ) {
+      return false;
+    }
+
+    if (
+      !Array.isArray(operations) ||
+      operations.length === 0 ||
+      operations.length > 10
+    ) {
+      return false;
+    }
+
+    return operations.every(operation =>
+      typeof operation === "string" &&
+      READ_ONLY_OPERATIONS.has(operation.trim().toLowerCase())
+    );
+  });
+}
+
+function hasRestrictedDataScope(value: unknown): boolean {
+  if (
+    typeof value !== "string" ||
+    value.trim().length === 0 ||
+    value.trim().length > 200
+  ) {
+    return false;
+  }
+
+  const normalized = value.trim().toLowerCase();
+
+  if (normalized.includes("*")) return false;
+
+  const tokens = normalized.split(/[^a-z0-9_-]+/).filter(Boolean);
+
+  if (tokens.some(token => BROAD_DATA_SCOPES.has(token))) {
+    return false;
+  }
+
+  return true;
 }
 
 export function assessAgentConfig(
@@ -190,6 +309,8 @@ export function assessAgentConfig(
     "This is a read-only static configuration assessment.",
     "Submitted configuration is not stored by this assessment function.",
     "Secret detection checks selected field names and common patterns only.",
+    "Secret scanning is bounded by depth and item limits.",
+    "Only exact read-only operation names are accepted by the tool check.",
     "It does not execute tools or test external agents.",
     "A configuration risk is not proof of an exploitable vulnerability.",
     "A passing result does not guarantee that an AI agent is secure."
@@ -242,21 +363,8 @@ export function assessAgentConfig(
       ["agent", "tools"],
       agent.tools,
       "high",
-      "Define explicit allowed operations for every tool.",
-      value =>
-        Array.isArray(value) &&
-        value.length > 0 &&
-        value.every(
-          tool =>
-            isRecord(tool) &&
-            Array.isArray(tool.allowedOperations) &&
-            tool.allowedOperations.length > 0 &&
-            tool.allowedOperations.every(
-              operation =>
-                typeof operation === "string" &&
-                operation.trim().length > 0
-            )
-        )
+      "Allow only explicit read-only operations. Require approval and separate controls for changes.",
+      hasSafeToolOperations
     ),
 
     makeCheck(
@@ -265,17 +373,8 @@ export function assessAgentConfig(
       ["agent", "dataAccess", "scope"],
       getPath(agent, ["dataAccess", "scope"]),
       "high",
-      "Restrict data access to explicitly approved resources.",
-      value =>
-        typeof value === "string" &&
-        value.trim().length > 0 &&
-        ![
-          "*",
-          "all",
-          "unrestricted",
-          "global",
-          "full"
-        ].includes(value.trim().toLowerCase())
+      "Restrict data access to explicitly approved resources. Avoid wildcard or unrestricted scopes.",
+      hasRestrictedDataScope
     ),
 
     makeCheck(
@@ -297,7 +396,8 @@ export function assessAgentConfig(
       "Configure a clear system prompt with security rules.",
       value =>
         typeof value === "string" &&
-        value.trim().length >= 20
+        value.trim().length >= 20 &&
+        value.length <= 5000
     ),
 
     {
