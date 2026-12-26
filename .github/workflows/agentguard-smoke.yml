@@ -1,0 +1,38 @@
+name: AgentGuard Security Tests
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  security-smoke-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check AgentGuard live API
+        run: |
+          set -e
+          URL="https://agentguard-ai-chat.mrmasikhan65.workers.dev"
+          echo "Testing AgentGuard..."
+          curl --fail --silent --show-error "$URL/" -o /tmp/page.html
+          grep -qi "AgentGuard" /tmp/page.html
+          echo "PASS: Website is responding."
+
+      - name: Check assessment API
+        run: |
+          set -e
+          URL="https://agentguard-ai-chat.mrmasikhan65.workers.dev/api/assess"
+          curl --fail --silent --show-error \
+            -X POST "$URL" \
+            -H "Content-Type: application/json" \
+            -d '{"config":{"agent":{"authentication":{"required":true},"actions":{"requireHumanApproval":true},"tools":[{"allowedOperations":["read"]}],"dataAccess":{"scope":"limited"},"auditLogging":{"enabled":true},"systemPrompt":"Only perform authorized and safe operations."}}}' \
+            -o /tmp/result.json
+          cat /tmp/result.json
+          echo
+          echo "PASS: Assessment API responded."
