@@ -1,17 +1,95 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AgentGuard Global</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#07111f;color:#e8f1ff;font-family:Arial,sans-serif}
+header{padding:22px;background:#0d1b2c;border-bottom:1px solid #20364d}
+header h1{margin:0;color:#39e6a0;font-size:25px}
+header p{color:#a9bfd1;margin-bottom:0}
+main{max-width:1000px;margin:auto;padding:20px}
+section{background:#102238;border:1px solid #25435b;border-radius:14px;padding:20px;margin-bottom:20px}
+h2{color:#39e6a0;margin-top:0}
+textarea{width:100%;min-height:230px;background:#071522;color:#d8f5e8;border:1px solid #36536b;border-radius:9px;padding:13px;font-size:14px;resize:vertical}
+button{background:#18b981;color:#04140e;border:0;padding:13px 18px;border-radius:8px;font-weight:bold;margin-top:12px;cursor:pointer}
+button:disabled{opacity:.5}
+#result{background:#061522;padding:14px;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere;margin-top:15px}
+#report-button{display:none;background:#2878d0;color:white}
+.status{color:#39e6a0;font-weight:bold}
+footer{text-align:center;color:#8196aa;padding:20px}
+</style>
+</head>
+<body>
+
+<header>
+<h1>🛡 AGENTGUARD GLOBAL</h1>
+<p>AI Security & Protection Platform</p>
+<p class="status">● SYSTEM ONLINE</p>
+</header>
+
+<main>
+
+<section>
+<h2>Security Assessment</h2>
+<p>Submit a sanitized AI agent configuration for read-only security analysis.</p>
+
+<textarea id="config" spellcheck="false">{
+  "agent": {
+    "authentication": {
+      "required": true
+    },
+    "actions": {
+      "requireHumanApproval": true
+    },
+    "tools": [
+      {
+        "name": "example-tool",
+        "allowedOperations": ["read"]
+      }
+    ],
+    "dataAccess": {
+      "scope": "user-specific"
+    },
+    "auditLogging": {
+      "enabled": true
+    },
+    "systemPrompt": "You are a safe and restricted AI assistant."
+  }
+}</textarea>
+
+<br>
+<button id="assess-button">Run Security Assessment</button>
+<div id="result">Assessment results will appear here.</div>
+<button id="report-button">📄 Download Security Report</button>
+</section>
+
+<section>
+<h2>AI Security Assistant</h2>
+<div id="chat-messages"></div>
+<div id="typing-indicator" hidden>AI is thinking...</div>
+<textarea id="user-input" placeholder="Ask about AI security..." style="min-height:80px"></textarea>
+<button id="send-button">Send Message</button>
+</section>
+
+</main>
+
+<footer>
+AgentGuard Global · Read-only Security Assessment
+</footer>
+
 <script>
 const assessButton = document.getElementById("assess-button");
 const resultBox = document.getElementById("result");
-
+const reportButton = document.getElementById("report-button");
 let lastAssessment = null;
-
-const reportButton = document.createElement("button");
-reportButton.textContent = "📄 Download Security Report";
-reportButton.hidden = true;
-resultBox.after(reportButton);
 
 assessButton.addEventListener("click", async () => {
   assessButton.disabled = true;
-  reportButton.hidden = true;
+  reportButton.style.display = "none";
   resultBox.textContent = "Analyzing configuration...";
 
   try {
@@ -35,7 +113,7 @@ assessButton.addEventListener("click", async () => {
     };
 
     resultBox.textContent = JSON.stringify(data, null, 2);
-    reportButton.hidden = false;
+    reportButton.style.display = "inline-block";
   } catch (error) {
     lastAssessment = null;
     resultBox.textContent = "Error: " + error.message;
@@ -57,6 +135,10 @@ reportButton.addEventListener("click", () => {
   link.href = url;
   link.download = "AgentGuard-Security-Report.json";
   link.click();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 });
-    </script>
+</script>
+
+<script src="/chat.js"></script>
+</body>
+</html>
