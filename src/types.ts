@@ -1,23 +1,28 @@
-/**
- * Type definitions for the LLM chat application.
- */
-
 export interface Env {
-	/**
-	 * Binding for the Workers AI API.
-	 */
 	AI: Ai;
-
-	/**
-	 * Binding for static assets.
-	 */
 	ASSETS: { fetch: (request: Request) => Promise<Response> };
+	DB: D1Database;
+	APP_ORIGIN?: string;
+	EMAIL_API_KEY?: string;
+	EMAIL_FROM?: string;
+	PUBLIC_APP_URL?: string;
 }
 
-/**
- * Represents a chat message.
- */
 export interface ChatMessage {
 	role: "system" | "user" | "assistant";
 	content: string;
+}
+
+export type Role = "owner" | "admin" | "analyst" | "viewer";
+
+export interface AuthUser {
+	id: string;
+	email: string;
+	name?: string;
+}
+
+export interface SessionContext {
+	user: AuthUser;
+	sessionId: string;
+	csrfToken: string;
 }

@@ -1,0 +1,7 @@
+# Local-only public runtime configuration. Copy to .dev.vars and edit.
+APP_ORIGIN="http://localhost:8787"
+PUBLIC_APP_URL="http://localhost:8787"
+
+# Optional Resend values for local email delivery. Never commit actual values.
+EMAIL_FROM=""
+EMAIL_API_KEY=""

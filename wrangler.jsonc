@@ -8,9 +8,18 @@
 	"main": "src/index.ts",
 	"compatibility_date": "2025-10-08",
 	"compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+	// Create a D1 database and add its real identifier here before local DB-backed
+	// development/deployment. See README.md; no placeholder Cloudflare ID is used.
+	// "d1_databases": [{
+	//   "binding": "DB",
+	//   "database_name": "agentguard-db",
+	//   "database_id": "<ID returned by wrangler d1 create>",
+	//   "migrations_dir": "migrations"
+	// }],
 	"assets": {
 		"binding": "ASSETS",
-		"directory": "./public"
+		"directory": "./public",
+		"not_found_handling": "single-page-application"
 	},
 	"observability": {
 		"enabled": true

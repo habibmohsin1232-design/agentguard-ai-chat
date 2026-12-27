@@ -1,144 +1,103 @@
 
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>AgentGuard Global</title>
-<style>
-*{box-sizing:border-box}
-body{margin:0;background:#07111f;color:#e8f1ff;font-family:Arial,sans-serif}
-header{padding:22px;background:#0d1b2c;border-bottom:1px solid #20364d}
-header h1{margin:0;color:#39e6a0;font-size:25px}
-header p{color:#a9bfd1;margin-bottom:0}
-main{max-width:1000px;margin:auto;padding:20px}
-section{background:#102238;border:1px solid #25435b;border-radius:14px;padding:20px;margin-bottom:20px}
-h2{color:#39e6a0;margin-top:0}
-textarea{width:100%;min-height:230px;background:#071522;color:#d8f5e8;border:1px solid #36536b;border-radius:9px;padding:13px;font-size:14px;resize:vertical}
-button{background:#18b981;color:#04140e;border:0;padding:13px 18px;border-radius:8px;font-weight:bold;margin-top:12px;cursor:pointer}
-button:disabled{opacity:.5}
-#result{background:#061522;padding:14px;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere;margin-top:15px}
-#report-button{display:none;background:#2878d0;color:white}
-.status{color:#39e6a0;font-weight:bold}
-footer{text-align:center;color:#8196aa;padding:20px}
-</style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#07111f">
+  <meta name="description" content="AgentGuard Global AI agent security platform">
+  <title>AgentGuard Global</title>
+  <style>
+    :root{color-scheme:dark;--bg:#07111f;--panel:#0d1b2c;--raised:#102238;--line:#223b52;--text:#e8f1ff;--muted:#9bb0c5;--green:#39e6a0;--blue:#61a9ff;--danger:#ff7777}
+    *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:16px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif}button,input,textarea,select{font:inherit}button{border:1px solid transparent;border-radius:8px;padding:.7rem 1rem;background:#18b981;color:#04140e;font-weight:700;cursor:pointer}button:hover{filter:brightness(1.08)}button:disabled{cursor:wait;opacity:.6}button.secondary{background:#173651;color:var(--text);border-color:#31536d}button.danger{background:#54292e;color:#ffe4e4;border-color:#82434a}a{color:var(--blue)}header{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:1rem max(1rem,calc((100vw - 1200px)/2));background:var(--panel);border-bottom:1px solid var(--line)}.brand{margin:0;color:var(--green);font-size:1.35rem;letter-spacing:.04em}.brand small{display:block;color:var(--muted);font-size:.8rem;font-weight:400;letter-spacing:0}.header-actions{display:flex;align-items:center;gap:.6rem}main{width:min(1200px,100%);margin:auto;padding:1.25rem}.grid{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:1rem}.card{grid-column:span 6;min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:1.2rem}.card.full{grid-column:1/-1}.card h2{margin:.1rem 0 .4rem;color:var(--green);font-size:1.15rem}.muted{color:var(--muted)}.stack{display:grid;gap:.75rem}.row{display:flex;align-items:center;gap:.6rem;flex-wrap:wrap}.row>*{flex:1}.row button,.row .fixed{flex:0 0 auto}label{display:grid;gap:.3rem;color:#c5d5e5;font-size:.92rem}input,textarea,select{width:100%;padding:.7rem .8rem;border:1px solid #31506b;border-radius:8px;background:#071522;color:var(--text)}textarea{min-height:190px;resize:vertical;font: .9rem/1.5 ui-monospace,SFMono-Regular,Consolas,monospace}input:focus,textarea:focus,select:focus,button:focus-visible,a:focus-visible{outline:2px solid var(--green);outline-offset:2px}.notice{min-height:1.5rem;color:var(--muted)}.notice.error{color:var(--danger)}.notice.success{color:var(--green)}.list{display:grid;gap:.65rem;margin-top:.8rem}.item{padding:.75rem;background:#081624;border:1px solid #1f3a50;border-radius:8px;overflow-wrap:anywhere}.item h3{margin:0 0 .25rem;font-size:1rem}.item pre{white-space:pre-wrap;overflow-wrap:anywhere}.pill{display:inline-block;padding:.12rem .5rem;border-radius:999px;background:#19334a;color:#cfe2f5;font-size:.8rem}.chat-log{height:300px;overflow:auto;padding:.75rem;border-radius:9px;background:#071522;border:1px solid #233b50}.message{width:fit-content;max-width:90%;margin:.5rem 0;padding:.65rem .8rem;border-radius:9px;white-space:pre-wrap;overflow-wrap:anywhere}.message.user{margin-left:auto;background:#134b3d}.message.assistant{background:#152a3d}footer{text-align:center;color:#778fa5;padding:1rem}.auth{max-width:480px;margin:6vh auto}.auth .card{grid-column:1/-1}[hidden]{display:none!important}
+    @media(max-width:760px){header{align-items:flex-start;flex-direction:column}.header-actions{width:100%;flex-wrap:wrap}.header-actions select{min-width:0}.card{grid-column:1/-1}main{padding:.8rem}.card{padding:1rem}.auth{margin:1rem auto}.row{align-items:stretch}.row button{width:100%}.row .fixed{width:auto}.chat-log{height:240px}}
+  </style>
 </head>
 <body>
-
-<header>
-<h1>🛡 AGENTGUARD GLOBAL</h1>
-<p>AI Security & Protection Platform</p>
-<p class="status">● SYSTEM ONLINE</p>
-</header>
-
-<main>
-
-<section>
-<h2>Security Assessment</h2>
-<p>Submit a sanitized AI agent configuration for read-only security analysis.</p>
-
-<textarea id="config" spellcheck="false">{
+  <header>
+    <h1 class="brand">AGENTGUARD GLOBAL<small>AI agent security &amp; protection</small></h1>
+    <div id="header-actions" class="header-actions" hidden>
+      <label class="fixed" for="organization-select">Organization</label>
+      <select id="organization-select" aria-label="Active organization"></select>
+      <span id="current-user" class="muted"></span>
+      <button id="logout-button" class="secondary" type="button">Sign out</button>
+    </div>
+  </header>
+  <main>
+    <section id="auth-view" class="auth">
+      <div id="auth-card" class="card">
+        <h2 id="auth-title">Sign in to AgentGuard</h2>
+        <p class="muted">Securely manage AI-agent assessments with your organization.</p>
+        <form id="auth-form" class="stack">
+          <label id="name-field" hidden>Your name<input name="name" autocomplete="name" maxlength="100"></label>
+          <label>Email<input name="email" type="email" autocomplete="username" required maxlength="254"></label>
+          <label>Password<input name="password" type="password" autocomplete="current-password" required minlength="12" maxlength="128"></label>
+          <label id="organization-field" hidden>Organization name<input name="organizationName" maxlength="100"></label>
+          <button id="auth-submit" type="submit">Sign in</button>
+        </form>
+        <p id="auth-message" class="notice" role="status" aria-live="polite"></p>
+        <div class="row"><button id="auth-mode" class="secondary" type="button">Create an account</button><button id="forgot-link" class="secondary" type="button">Forgot password?</button></div>
+      </div>
+      <div id="forgot-card" class="card" hidden>
+        <h2>Reset your password</h2><p class="muted">If an account matches the address, instructions will be emailed.</p>
+        <form id="forgot-form" class="stack"><label>Email<input name="email" type="email" required maxlength="254"></label><button type="submit">Send instructions</button></form>
+        <p id="forgot-message" class="notice" role="status"></p><button class="secondary back-auth" type="button">Back to sign in</button>
+      </div>
+      <div id="reset-card" class="card" hidden>
+        <h2>Choose a new password</h2><form id="reset-form" class="stack"><label>New password<input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></label><button type="submit">Reset password</button></form>
+        <p id="reset-message" class="notice" role="status"></p><button class="secondary back-auth" type="button">Back to sign in</button>
+      </div>
+    </section>
+    <section id="app-view" hidden>
+      <div class="grid">
+        <section class="card full">
+          <div class="row"><div><h2>Organization workspace</h2><p class="muted">Your organization membership controls every data request on the server.</p></div><form id="organization-form" class="row"><label>New organization<input name="name" maxlength="100" required aria-label="New organization name"></label><button class="fixed" type="submit">Create</button></form></div>
+          <form id="organization-settings-form" class="row" hidden><label>Organization name<input name="name" maxlength="100" required aria-label="Organization name"></label><button class="fixed secondary" type="submit">Save settings</button></form>
+          <p id="workspace-message" class="notice" role="status"></p>
+        </section>
+        <section id="assessment-section" class="card">
+          <h2>Read-only security assessment</h2><p class="muted">Paste sanitized configuration only. Inputs are analyzed in memory and never stored.</p>
+          <label for="config-input">Agent configuration (JSON)</label>
+          <textarea id="config-input" spellcheck="false" aria-describedby="assessment-message">{
   "agent": {
-    "authentication": {
-      "required": true
-    },
-    "actions": {
-      "requireHumanApproval": true
-    },
-    "tools": [
-      {
-        "name": "example-tool",
-        "allowedOperations": ["read"]
-      }
-    ],
-    "dataAccess": {
-      "scope": "user-specific"
-    },
-    "auditLogging": {
-      "enabled": true
-    },
-    "systemPrompt": "You are a safe and restricted AI assistant."
+    "authentication": { "required": true },
+    "authorization": { "enforced": true },
+    "actions": { "requireHumanApproval": true },
+    "tools": [{ "name": "example-tool", "allowedOperations": ["read"] }],
+    "dataAccess": { "scope": "user-specific" },
+    "auditLogging": { "enabled": true },
+    "promptSecurity": { "inputIsUntrusted": true },
+    "inputValidation": { "enabled": true },
+    "outputValidation": { "enabled": true },
+    "systemPrompt": "Only perform authorized and safe operations."
   }
 }</textarea>
-
-<br>
-<button id="assess-button">Run Security Assessment</button>
-<div id="result">Assessment results will appear here.</div>
-<button id="report-button">📄 Download Security Report</button>
-</section>
-
-<section>
-<h2>AI Security Assistant</h2>
-<div id="chat-messages"></div>
-<div id="typing-indicator" hidden>AI is thinking...</div>
-<textarea id="user-input" placeholder="Ask about AI security..." style="min-height:80px"></textarea>
-<button id="send-button">Send Message</button>
-</section>
-
-</main>
-
-<footer>
-AgentGuard Global · Read-only Security Assessment
-</footer>
-
-<script>
-const assessButton = document.getElementById("assess-button");
-const resultBox = document.getElementById("result");
-const reportButton = document.getElementById("report-button");
-let lastAssessment = null;
-
-assessButton.addEventListener("click", async () => {
-  assessButton.disabled = true;
-  reportButton.style.display = "none";
-  resultBox.textContent = "Analyzing configuration...";
-
-  try {
-    const config = JSON.parse(document.getElementById("config").value);
-
-    const response = await fetch("/api/assess", {
-      method: "POST",
-      headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({config})
-    });
-
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.error || "Assessment failed");
-
-    lastAssessment = {
-      product: "AgentGuard Global",
-      reportVersion: "1.0",
-      generatedAt: new Date().toISOString(),
-      assessmentType: "Read-only static configuration assessment",
-      result: data
-    };
-
-    resultBox.textContent = JSON.stringify(data, null, 2);
-    reportButton.style.display = "inline-block";
-  } catch (error) {
-    lastAssessment = null;
-    resultBox.textContent = "Error: " + error.message;
-  } finally {
-    assessButton.disabled = false;
-  }
-});
-
-reportButton.addEventListener("click", () => {
-  if (!lastAssessment) return;
-
-  const blob = new Blob(
-    [JSON.stringify(lastAssessment, null, 2)],
-    {type: "application/json"}
-  );
-
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = "AgentGuard-Security-Report.json";
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-});
-</script>
-
-<script src="/chat.js"></script>
+          <button id="assessment-button" type="button">Run assessment</button>
+          <button id="report-button" class="secondary" type="button" hidden>Download JSON report</button>
+          <p id="assessment-message" class="notice" role="status" aria-live="polite">Findings are indicators and not proof of exploitability.</p>
+          <div id="assessment-result" class="list" aria-live="polite"></div>
+        </section>
+        <section id="history-section" class="card">
+          <h2>Assessment history</h2><div class="row"><label>Severity<select id="severity-filter"><option value="">All severities</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option></select></label><button id="history-refresh" class="secondary fixed" type="button">Refresh</button></div>
+          <div id="history-list" class="list"><p class="muted">Select an organization to load history.</p></div>
+          <div class="row"><button id="history-previous" class="secondary" type="button">Previous</button><span id="history-page" class="muted">Page 1</span><button id="history-next" class="secondary" type="button">Next</button></div>
+        </section>
+        <section id="members-section" class="card">
+          <h2>Members</h2><form id="invite-form" class="stack"><label>Invite email<input name="email" type="email" required maxlength="254"></label><label>Role<select name="role"><option value="analyst">Analyst</option><option value="viewer">Viewer</option><option value="admin">Admin</option></select></label><button type="submit">Send invitation</button></form>
+          <p id="member-message" class="notice" role="status"></p><div id="member-list" class="list"></div>
+        </section>
+        <section id="audit-section" class="card">
+          <h2>Audit log</h2><p class="muted">Append-only organization security events.</p><button id="audit-refresh" class="secondary" type="button">Refresh audit log</button><div id="audit-list" class="list"></div>
+        </section>
+        <section id="chat-section" class="card full">
+          <h2>AI security assistant</h2><p class="muted">Defensive guidance only. The assistant does not execute tools or access organization records.</p>
+          <div id="chat-messages" class="chat-log" role="log" aria-live="polite"></div>
+          <form id="chat-form" class="stack"><label for="user-input">Message</label><textarea id="user-input" rows="2" maxlength="6000" required aria-describedby="chat-status"></textarea><div class="row"><span id="chat-status" class="notice" role="status"></span><button id="send-button" class="fixed" type="submit">Send</button></div></form>
+        </section>
+      </div>
+    </section>
+  </main>
+  <footer>AgentGuard Global · Read-only configuration assessment · No external tools are executed</footer>
+  <script src="/agentguard.js" defer></script>
 </body>
 </html>

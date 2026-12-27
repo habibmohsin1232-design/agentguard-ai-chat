@@ -1,6 +1,7 @@
 
 import type { Env, ChatMessage } from "./types";
 import { assessAgentConfig } from "./assessment";
+import { handlePlatformRequest } from "./platform";
 
 const MODEL_ID = "@cf/google/gemma-4-26b-a4b-it";
 
@@ -128,7 +129,7 @@ async function readLimitedBody(request: Request): Promise<string> {
     offset += chunk.byteLength;
   }
 
-  return new TextDecoder("utf-8", { fatal: true }).decode(combined);
+  return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(combined);
 }
 
 async function readJson(
@@ -187,44 +188,19 @@ async function readJson(
 export default {
   async fetch(
     request: Request,
-    env: Env
+    env: Env,
+    ctx: ExecutionContext
   ): Promise<Response> {
-    const url = new URL(request.url);
-    const pathname = url.pathname;
-
-    const isApi =
-      pathname === "/api" ||
-      pathname.startsWith("/api/");
-
-    if (!isApi) {
-      try {
-        const assetResponse = await env.ASSETS.fetch(request);
-        return secureResponse(assetResponse);
-      } catch {
-        return jsonResponse("Website asset service unavailable", 502);
-      }
-    }
-
-    if (
-      pathname !== "/api/chat" &&
-      pathname !== "/api/assess"
-    ) {
-      return jsonResponse("Not found", 404);
-    }
-
-    if (request.method !== "POST") {
-      return jsonResponse(
-        "Method not allowed",
-        405,
-        { Allow: "POST" }
-      );
-    }
-
-    if (pathname === "/api/assess") {
-      return handleAssessmentRequest(request);
-    }
-
-    return handleChatRequest(request, env);
+    const response = await handlePlatformRequest(request, env, ctx);
+    const headers = new Headers(response.headers);
+    headers.set("X-Content-Type-Options", "nosniff");
+    headers.set("X-Frame-Options", "DENY");
+    headers.set("Referrer-Policy", "no-referrer");
+    headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+    headers.set("Cross-Origin-Opener-Policy", "same-origin");
+    headers.set("Strict-Transport-Security", "max-age=31536000");
+    headers.set("Content-Security-Policy", "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'");
+    return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
   }
 } satisfies ExportedHandler<Env>;
 

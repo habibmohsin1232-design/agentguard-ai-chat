@@ -1,7 +1,9 @@
 # AgentGuard Global — Architecture v1
 
-Status: Draft
-Version: 1.0
+Status: Implemented foundation with documented limitations
+Version: 1.1
+
+The current architecture, deployment instructions, and security implementation are documented in [PLATFORM_SETUP.md](PLATFORM_SETUP.md). This file records the original design context; its proposed capabilities are not all implemented.
 
 ## 1. Purpose
 AgentGuard Global is a security assessment platform for AI agents and their supporting applications. It identifies security weaknesses using deterministic checks and evidence-backed analysis.
@@ -37,18 +39,16 @@ Roles:
 
 Every organization-owned record must include an organization identifier. The server must verify membership and permissions on every protected request. Access is denied by default.
 
-Authentication must use a properly validated identity provider. Do not build a homemade password or session system without a reviewed security design.
+The current implementation uses salted Web Crypto PBKDF2 password hashes, SHA-256 digests of random session/reset/invitation tokens, Secure HttpOnly SameSite cookies, in-memory CSRF nonces, exact Origin validation, and persistent D1 throttles. It does not currently provide SSO or MFA. This implementation is not an external security certification.
 
 ## 5. Core Data Model
-- organizations: customer organizations.
-- users: user identity records.
-- memberships: user, organization, and role relationships.
-- assessment_scopes: authorized assessment boundaries and expiry.
-- assessments: assessment status, target type, rule version, and timestamps.
-- findings: title, severity, confidence, status, and remediation.
-- evidence_items: supporting evidence and source location.
-- audit_events: security-relevant actions.
-- report_exports: report metadata and access records.
+- `users`: identity, display name, password hash, and creation time.
+- `organizations`: organization identifiers and settings.
+- `organization_members`: user/organization/role relationships.
+- `sessions`, `password_resets`, `invitations`: expiry-bound records with only token hashes.
+- `assessments`: organization, creator, outcome, severity, safe findings JSON, rules version, and timestamp.
+- `audit_logs`: append-only organization events and safe metadata.
+- `rate_limits`: hashed request identity and time-window counters.
 
 All customer-owned records must be protected against cross-organization access.
 
@@ -90,7 +90,7 @@ A scanner indicator alone is not proof of a vulnerability. Unverified results mu
 ## 9. AI Safety Boundary
 AI is an assistant, not the source of truth. It may summarize evidence, explain known findings, and draft remediation guidance. It must not create evidence, execute tools, change scope, perform tests, or independently confirm vulnerabilities.
 
-## 10. Testing and Acceptance Criteria
+## 10. Intended Testing and Acceptance Criteria
 Before release, automated tests must verify:
 - Unauthenticated requests are rejected.
 - Users cannot access another organization's records.
@@ -111,4 +111,4 @@ Phase 5: dashboard and customer workflows.
 Phase 6: carefully reviewed integrations and authorized testing capabilities.
 
 ## 12. Implementation Status
-This document describes the intended architecture. It does not claim that these controls or features have already been implemented. Each feature must be implemented, tested, and reviewed before being marked complete.
+The current implementation includes the authentication, organization membership, role checks, D1 schema, deterministic assessments, reports, audit logging, secure chat boundaries, and browser workflows described in [PLATFORM_SETUP.md](PLATFORM_SETUP.md). Automated tests cover selected security boundaries but do not replace full integration testing, external review, production readiness work, or the documented deferred features.

@@ -1,8 +1,41 @@
-# LLM Chat Application Template
+# AgentGuard Global
 
-A simple, ready-to-deploy chat application template powered by Cloudflare Workers AI. This template provides a clean starting point for building AI chat applications with streaming responses.
+AgentGuard Global is a Cloudflare Workers platform for read-only AI-agent security assessments, organization-scoped reports, and defensive AI security guidance. It uses Cloudflare Workers AI with the existing `@cf/google/gemma-4-26b-a4b-it` model. Assessment configuration is analyzed in memory; only sanitized findings and summaries are persisted.
 
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/cloudflare/templates/tree/main/llm-chat-app-template)
+Platform features include secure email/password accounts, D1-backed organizations and role-based access, hashed sessions and reset tokens, persistent request throttling, invitation email, auditable assessment/report workflows, and an authenticated streaming security assistant. The assistant has no tools and receives no organization records.
+
+## Local development
+
+Requirements: Node.js 22+, npm, Wrangler, a Cloudflare account with Workers AI enabled, and a D1 database.
+
+1. Install exact locked dependencies: `npm ci`.
+2. Create a D1 database: `npx wrangler d1 create agentguard-db`.
+3. Add the returned database name and actual ID to the `d1_databases` section documented in `wrangler.jsonc`. Do not use a fabricated ID.
+4. Apply migrations locally: `npx wrangler d1 migrations apply agentguard-db --local`.
+5. Copy `.dev.vars.example` to `.dev.vars` and set `APP_ORIGIN` to `http://localhost:8787`. Set email variables only when testing email delivery.
+6. Run `npm run dev`. Local Workers AI usage may require Cloudflare authentication and may incur account usage.
+
+See [platform setup and operations](docs/PLATFORM_SETUP.md) for the architecture, role matrix, migration and deployment steps, email setup, and security details.
+
+## Configuration and secrets
+
+Public/non-secret runtime values: `APP_ORIGIN` (canonical origin), optional `PUBLIC_APP_URL` (email link base URL), and `EMAIL_FROM` (verified Resend sender). Private server-only secret: `EMAIL_API_KEY`, configured in hosted environments with `npx wrangler secret put EMAIL_API_KEY`. Never put the provider key in browser code. Without email configuration, password-reset requests return a generic message without a token; invitation requests fail safely.
+
+The migration `migrations/0001_platform.sql` creates D1 user, organization, membership, session, reset, invitation, assessment, append-only audit, and persistent rate-limit tables. No D1 IDs or secrets are committed. The initial config intentionally has no fabricated database ID; add the actual value returned by Wrangler before local DB-backed development or deployment.
+
+## Checks
+
+```sh
+npm test
+npm run check
+```
+
+The checks do not deploy or require a live email provider. See the platform setup guide for known limitations, including no SSO/MFA or ownership-transfer flow and the static/read-only scope of assessments.
+
+<details>
+<summary>Archived Cloudflare chat template notes</summary>
+
+The remaining text below describes the original template only and is not the current setup guide.
 
 <!-- dash-content-start -->
 
@@ -151,3 +184,5 @@ The UI styling is contained in the `<style>` section of `public/index.html`. You
 - [Cloudflare Workers Documentation](https://developers.cloudflare.com/workers/)
 - [Cloudflare Workers AI Documentation](https://developers.cloudflare.com/workers-ai/)
 - [Workers AI Models](https://developers.cloudflare.com/workers-ai/models/)
+
+</details>

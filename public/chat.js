@@ -68,9 +68,10 @@ async function sendMessage() {
 		// Create new assistant response element
 		const assistantMessageEl = document.createElement("div");
 		assistantMessageEl.className = "message assistant-message";
-		assistantMessageEl.innerHTML = "<p></p>";
+		const assistantParagraph = document.createElement("p");
+		assistantMessageEl.appendChild(assistantParagraph);
 		chatMessages.appendChild(assistantMessageEl);
-		const assistantTextEl = assistantMessageEl.querySelector("p");
+		const assistantTextEl = assistantParagraph;
 
 		// Scroll to bottom
 		chatMessages.scrollTop = chatMessages.scrollHeight;
@@ -131,8 +132,8 @@ async function sendMessage() {
 							responseText += content;
 							flushAssistantText();
 						}
-					} catch (e) {
-						console.error("Error parsing SSE data as JSON:", e, data);
+					} catch {
+						assistantTextEl.textContent = "The AI service returned an invalid response.";
 					}
 				}
 				break;
@@ -164,8 +165,8 @@ async function sendMessage() {
 						responseText += content;
 						flushAssistantText();
 					}
-				} catch (e) {
-					console.error("Error parsing SSE data as JSON:", e, data);
+				} catch {
+					assistantTextEl.textContent = "The AI service returned an invalid response.";
 				}
 			}
 			if (sawDone) {
@@ -178,7 +179,6 @@ async function sendMessage() {
 			chatHistory.push({ role: "assistant", content: responseText });
 		}
 	} catch (error) {
-		console.error("Error:", error);
 		addMessageToChat(
 			"assistant",
 			"Sorry, there was an error processing your request.",
@@ -201,7 +201,9 @@ async function sendMessage() {
 function addMessageToChat(role, content) {
 	const messageEl = document.createElement("div");
 	messageEl.className = `message ${role}-message`;
-	messageEl.innerHTML = `<p>${content}</p>`;
+	const paragraph = document.createElement("p");
+	paragraph.textContent = content;
+	messageEl.appendChild(paragraph);
 	chatMessages.appendChild(messageEl);
 
 	// Scroll to bottom
