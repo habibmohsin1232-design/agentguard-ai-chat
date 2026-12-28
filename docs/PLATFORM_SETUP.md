@@ -58,7 +58,7 @@ The initial migration creates users, organizations, organization memberships, ha
 The Worker Preview configuration maps `DB` to the dedicated `agentguard-preview-db` database under `previews.d1_databases` in `wrangler.jsonc`; it does not add a D1 binding to the top-level production configuration. The separate `wrangler.preview-migrations.jsonc` file exposes that same database to Wrangler migrations as `PREVIEW_DB`. When intentionally ready to initialize/update the Preview database, run:
 
 ```sh
-npx wrangler d1 migrations apply PREVIEW_DB --remote --config wrangler.preview-migrations.jsonc
+npx wrangler d1 migrations apply agentguard-preview-db --remote --config wrangler.preview-migrations.jsonc
 ```
 
 This command targets the remote Preview D1 database. Do not run it until explicitly authorized.
