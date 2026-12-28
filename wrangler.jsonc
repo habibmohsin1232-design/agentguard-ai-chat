@@ -24,6 +24,11 @@
 	"observability": {
 		"enabled": true
 	},
+	"previews": {
+		"ai": {
+			"binding": "AI"
+		}
+	},
 	"ai": {
 		"binding": "AI"
 	},
