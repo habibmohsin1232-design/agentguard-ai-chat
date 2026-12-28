@@ -53,6 +53,16 @@ Audit rows contain actor, organization, event, timestamp, and bounded safe metad
 
 The initial migration creates users, organizations, organization memberships, hashed sessions, password resets, invitations, assessments, audit logs, persistent rate limits, indexes, constraints, and append-only audit triggers. Keep future schema changes in new numbered migration files; do not edit an already-applied migration.
 
+### Dedicated Preview database
+
+The Worker Preview configuration maps `DB` to the dedicated `agentguard-preview-db` database under `previews.d1_databases` in `wrangler.jsonc`; it does not add a D1 binding to the top-level production configuration. The separate `wrangler.preview-migrations.jsonc` file exposes that same database to Wrangler migrations as `PREVIEW_DB`. When intentionally ready to initialize/update the Preview database, run:
+
+```sh
+npx wrangler d1 migrations apply PREVIEW_DB --remote --config wrangler.preview-migrations.jsonc
+```
+
+This command targets the remote Preview D1 database. Do not run it until explicitly authorized.
+
 ## Local development
 
 Requirements: Node.js 22+, npm, Wrangler, D1, and Workers AI access.
