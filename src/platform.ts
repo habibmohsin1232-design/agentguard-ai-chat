@@ -3,7 +3,7 @@ import { assessAgentConfig } from "./assessment";
 import { computeAuditArchiveDigest, computeAuditArchiveHmac, verifyAuditArchive, verifyAuditArchiveHmac, type AuditArchiveEntry } from "./audit-archive";
 import { recordAuditEvent } from "./audit";
 import { API_KEY_SCOPES, authenticateApiKey, apiKeyAllows, createApiKey, listApiKeys, revokeApiKey, rotateApiKey } from "./api-keys";
-import { DEFAULT_MODEL_ID, configuredAiGateway, runChatModel } from "./ai";
+import { DEFAULT_MODEL_ID, configuredAiGateway, runAiSecurityAssessment, runChatModel } from "./ai";
 import { exportOrganizationData, organizationGovernanceSummary, purgeOrganizationData } from "./lifecycle";
 import { buildOtpAuthUri, generateRecoveryCodes, generateTotpSecret, hashRecoveryCode, normalizeRecoveryCode, randomMfaChallengeToken, verifyTotp } from "./mfa";
 import { configuredIssuer, createPkcePair, discoverOidc, exchangeOidcCode, fetchJwks, verifyIdToken } from "./oidc";
@@ -994,6 +994,10 @@ async function createAssessment(request: Request, env: Env, orgId: string, sessi
 	if (!Object.prototype.hasOwnProperty.call(input, "config")) return fail("A config object is required", 400);
 	await purgeExpiredAssessments(env, orgId, session.user.id);
 	const assessment = assessAgentConfig(input.config);
+	const aiAssessment = await runAiSecurityAssessment(env, {
+		config: input.config,
+		observations: Array.isArray(input.observations) ? input.observations : []
+	});
 	const id = crypto.randomUUID();
 	const created = nowSeconds();
 	const severity = assessment.checks.some(check => check.status === "risk" && check.severity === "high")
@@ -1013,7 +1017,7 @@ async function createAssessment(request: Request, env: Env, orgId: string, sessi
 		throw error;
 	}
 	await logEvent(env, orgId, session.user.id, "assessment.created", { assessment_id: id, severity, outcome: assessment.outcome });
-	return json({ id, createdAt: created, severity, result: assessment }, 201);
+	return json({ id, createdAt: created, severity, result: assessment, ai: aiAssessment }, 201);
 }
 
 async function listAssessments(request: Request, env: Env, orgId: string, session: SessionContext): Promise<Response> {
@@ -2379,6 +2383,76 @@ async function stripeWebhook(request: Request, env: Env): Promise<Response> {
 	} catch {
 		return json({ received: true, duplicate: true });
 	}
+
+	// Server-side organization validation: ignore events that do not identify a known organization.
+	let orgExists = false;
+	if (organizationId) {
+		const org = await env.DB.prepare("SELECT id FROM organizations WHERE id = ?").bind(organizationId).first<{ id: string }>();
+		orgExists = Boolean(org);
+	}
+
+	const metadataPlan = typeof object?.metadata?.plan_code === "string" ? object.metadata.plan_code : null;
+	const priceId = typeof object?.items?.data?.[0]?.price?.id === "string"
+		? object.items.data[0].price.id
+		: typeof object?.lines?.data?.[0]?.price?.id === "string"
+			? object.lines.data[0].price.id
+			: typeof object?.plan?.id === "string"
+				? object.plan.id
+				: typeof object?.price?.id === "string"
+					? object.price.id
+					: null;
+	const planFromPrice = priceId
+		? (
+			priceId === env.STRIPE_PRICE_ENTERPRISE_PILOT ? "enterprise_pilot"
+				: priceId === env.STRIPE_PRICE_ENTERPRISE_STANDARD ? "enterprise_standard"
+					: priceId === env.STRIPE_PRICE_ENTERPRISE_PLUS ? "enterprise_plus"
+						: null
+		)
+		: null;
+	const planCode = planFromPrice || (metadataPlan && ["enterprise_pilot", "enterprise_standard", "enterprise_plus"].includes(metadataPlan) ? metadataPlan : null);
+	const validPlan = Boolean(planCode);
+	const contractReference = typeof object?.metadata?.contract_reference === "string"
+		? object.metadata.contract_reference.slice(0, 100)
+		: `stripe:${eventId}`;
+
+	const subscriptionStatus = typeof object?.status === "string" ? object.status : null;
+	const eventActivates = eventType === "checkout.session.completed"
+		|| eventType === "invoice.paid"
+		|| eventType === "customer.subscription.created"
+		|| (eventType === "customer.subscription.updated" && (subscriptionStatus === "active" || subscriptionStatus === "trialing"));
+	const eventSuspends = eventType === "customer.subscription.deleted"
+		|| eventType === "invoice.payment_failed"
+		|| (eventType === "customer.subscription.updated" && (subscriptionStatus === "canceled" || subscriptionStatus === "unpaid" || subscriptionStatus === "past_due"));
+
+	if (organizationId && orgExists) {
+		const existing = await env.DB.prepare("SELECT organization_id FROM organization_contracts WHERE organization_id = ?").bind(organizationId).first<{ organization_id: string }>();
+		if (eventActivates) {
+			if (existing) {
+				await env.DB.prepare("UPDATE organization_contracts SET status = 'active', updated_at = ? WHERE organization_id = ?").bind(nowSeconds(), organizationId).run();
+			} else if (validPlan) {
+				const defaults = planCode === "enterprise_pilot"
+					? { seatLimit: 25, assetLimit: 25, assessmentMonthlyLimit: 1000, observationMonthlyLimit: 50000 }
+					: planCode === "enterprise_plus"
+						? { seatLimit: 1000, assetLimit: 2500, assessmentMonthlyLimit: 100000, observationMonthlyLimit: 10000000 }
+						: { seatLimit: 100, assetLimit: 250, assessmentMonthlyLimit: 10000, observationMonthlyLimit: 1000000 };
+				const now = nowSeconds();
+				await env.DB.prepare(
+					"INSERT INTO organization_contracts (organization_id, contract_reference, plan_code, status, seat_limit, asset_limit, assessment_monthly_limit, observation_monthly_limit, billing_contact_email, billing_notes, effective_from, effective_until, created_by, created_at, updated_at) " +
+					"VALUES (?, ?, ?, 'active', ?, ?, ?, ?, NULL, ?, ?, NULL, NULL, ?, ?)"
+				).bind(
+					organizationId, contractReference, planCode,
+					defaults.seatLimit, defaults.assetLimit, defaults.assessmentMonthlyLimit, defaults.observationMonthlyLimit,
+					`Provisioned from Stripe event ${eventId}`.slice(0, 1000),
+					now, now, now
+				).run();
+			}
+		}
+		if (eventSuspends && existing) {
+			await env.DB.prepare("UPDATE organization_contracts SET status = 'suspended', updated_at = ? WHERE organization_id = ?").bind(nowSeconds(), organizationId).run();
+		}
+		await logEvent(env, organizationId, null, "billing.webhook_processed", { provider: "stripe", event_type: eventType, event_id: eventId, status: eventActivates ? "active" : eventSuspends ? "suspended" : "received" });
+	}
+
 	await env.DB.prepare("UPDATE billing_webhook_events SET processed_at = ?, status = 'processed' WHERE provider = 'stripe' AND event_id = ?").bind(nowSeconds(), eventId).run();
 	if (organizationId) {
 		await logEvent(env, organizationId, null, "billing.webhook_received", { provider: "stripe", event_type: eventType, event_id: eventId });
@@ -2406,7 +2480,9 @@ export async function handlePlatformRequest(request: Request, env: Env, context?
 	}
 	const machineBearer = /^Bearer\s+(agk_|ags_|agm_)/.test(request.headers.get("authorization") ?? "");
 	const samlPostBack = url.pathname === "/api/auth/saml/callback" && request.method === "POST";
-	if (["POST", "PUT", "PATCH", "DELETE"].includes(request.method) && !machineBearer && !samlPostBack && !verifyOrigin(request, env)) return fail("Invalid request origin", 403);
+	// Stripe sends server-to-server webhooks without an Origin header; authenticity is verified by HMAC signature in stripeWebhook().
+	const stripeWebhookPost = url.pathname === "/api/billing/stripe/webhook" && request.method === "POST";
+	if (["POST", "PUT", "PATCH", "DELETE"].includes(request.method) && !machineBearer && !samlPostBack && !stripeWebhookPost && !verifyOrigin(request, env)) return fail("Invalid request origin", 403);
 	try {
 		const pathname = url.pathname;
 		if (pathname === "/api/health") {

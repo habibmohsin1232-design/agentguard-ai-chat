@@ -122,6 +122,7 @@ async function loadOrganizationData() {
 	byId("audit-refresh").hidden = !canManage;
 	byId("audit-export-button").hidden = !canManage;
 	byId("audit-section").hidden = !canManage;
+	byId("chat-audit-section").hidden = !canManage;
 	for (const id of ["enterprise-section", "api-keys-section", "sso-section", "saml-section", "contract-section", "scim-section", "siem-section"]) byId(id).hidden = !canManage;
 	byId("assessment-section").hidden = state.role === "viewer";
 	byId("chat-section").hidden = state.role === "viewer";
@@ -352,6 +353,49 @@ async function loadAudit() {
 	} catch (error) {
 		target.replaceChildren(node("p", "notice error", error.message));
 	}
+}
+
+async function loadChatAudit() {
+	const target = byId("chat-audit-list");
+	const reason = byId("chat-audit-reason").value.trim();
+	if (!reason) { setNotice("chat-audit-message", "An access reason is required.", "error"); return; }
+	if (!["owner", "admin"].includes(state.role)) { target.replaceChildren(node("p", "muted", "Chat audit access is limited to owners and admins.")); return; }
+	try {
+		const result = await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/chat/audit?reason=${encodeURIComponent(reason)}&page=1&limit=20`);
+		target.replaceChildren();
+		if (!result.conversations.length) target.append(node("p", "muted", "No chat conversations."));
+		for (const conversation of result.conversations) {
+			const card = node("article", "item");
+			card.append(node("h3", "", conversation.title || conversation.conversationId));
+			for (const message of conversation.messages || []) {
+				card.append(node("p", "", `${message.role}: ${message.content}`));
+			}
+			target.append(card);
+		}
+		setNotice("chat-audit-message", `Loaded ${result.conversations.length} conversations.`, "success");
+	} catch (error) {
+		target.replaceChildren(node("p", "notice error", error.message));
+		setNotice("chat-audit-message", error.message, "error");
+	}
+}
+
+async function updateChatAuditConfig() {
+	const enabled = byId("chat-audit-enabled").checked;
+	try {
+		const result = await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/chat/audit-config`, "PATCH", { enabled });
+		byId("chat-audit-enabled").checked = Boolean(result.enabled);
+		setNotice("chat-audit-message", `Chat auditing ${result.enabled ? "enabled" : "disabled"}.`, "success");
+	} catch (error) { setNotice("chat-audit-message", error.message, "error"); }
+}
+
+async function downloadChatAuditExport() {
+	const reason = byId("chat-audit-reason").value.trim();
+	if (!reason) { setNotice("chat-audit-message", "An access reason is required.", "error"); return; }
+	try {
+		const result = await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/chat/audit`, "POST", { reason });
+		downloadJson(`chat-audit-${state.organizationId}.json`, result);
+		setNotice("chat-audit-message", `Exported ${result.count} messages.`, "success");
+	} catch (error) { setNotice("chat-audit-message", error.message, "error"); }
 }
 
 function displayResult(result, target) {
@@ -1618,6 +1662,9 @@ async function bootstrap() {
 	byId("history-previous").addEventListener("click", () => { state.historyPage = Math.max(1, state.historyPage - 1); loadHistory(); });
 	byId("history-next").addEventListener("click", () => { state.historyPage++; loadHistory(); });
 	byId("audit-refresh").addEventListener("click", () => { loadAudit(); loadAuditArchives(); });
+	byId("chat-audit-config-button").addEventListener("click", updateChatAuditConfig);
+	byId("chat-audit-refresh").addEventListener("click", loadChatAudit);
+	byId("chat-audit-export").addEventListener("click", downloadChatAuditExport);
 	byId("audit-export-button").addEventListener("click", downloadAuditExport);
 	byId("audit-archive-button").addEventListener("click", async () => {
 		if (!window.confirm("Seal old audit events into an immutable archive? Events are not deleted.")) return;

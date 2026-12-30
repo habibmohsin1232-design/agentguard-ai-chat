@@ -3,6 +3,7 @@ import { asString, fail, isRecord, json, nowSeconds, readJsonBody, type JsonReco
 import { randomToken, sha256 } from "./security";
 import { recordAuditEvent } from "./audit";
 import { assessAgentConfig } from "./assessment";
+import { runAiSecurityAssessment } from "./ai";
 import { redactSecrets } from "./siem";
 import { entitlementError, loadContract, recordUsage, releaseUsage } from "./contracts";
 
@@ -561,6 +562,13 @@ export async function ingestMonitoringObservation(request: Request, env: Env): P
 	}
 
 	const assessment = assessAgentConfig(configuration);
+	const aiAssessment = configuration
+		? await runAiSecurityAssessment(env, {
+				config: configuration,
+				observations: input.evidence !== undefined ? [input.evidence] : []
+			})
+		: { ok: false as const, code: "unavailable" as const, error: "No configuration supplied for AI analysis" };
+	const aiFindings = aiAssessment.ok ? aiAssessment.findings : [];
 	const findings = redactSecrets(assessment.checks
 		.filter(check => check.status === "risk")
 		.map(check => ({ id: check.id, title: check.title, severity: check.severity, evidence: check.evidence, recommendation: check.recommendation }))) as Array<{ id: string; title: string; severity: "high" | "medium"; evidence: string; recommendation: string }>;
@@ -649,6 +657,58 @@ export async function ingestMonitoringObservation(request: Request, env: Env): P
 		incidentResults.push({ id: incidentId, dedupe_key: dedupeKey, status: "open", severity: finding.severity, action: "opened" });
 	}
 
+	const aiSeenKeys = new Set<string>();
+	for (const finding of aiFindings) {
+		const dedupeKey = `ai:${String(finding.id || "ai-risk").slice(0, 90)}`;
+		if (aiSeenKeys.has(dedupeKey)) continue;
+		aiSeenKeys.add(dedupeKey);
+		const active = await env.DB.prepare(
+			"SELECT id, status, severity FROM monitoring_incidents WHERE organization_id = ? AND asset_id = ? AND dedupe_key = ? AND status IN ('open', 'acknowledged')"
+		).bind(asset.organization_id, asset.id, dedupeKey).first<{ id: string; status: string; severity: string }>();
+		if (active) {
+			await env.DB.batch([
+				env.DB.prepare(
+					"UPDATE monitoring_incidents SET last_seen_at = ?, observation_count = observation_count + 1, last_observation_id = ?, updated_at = ? WHERE id = ? AND organization_id = ?"
+				).bind(observedAt, observationId, now, active.id, asset.organization_id),
+				env.DB.prepare(
+					"INSERT INTO monitoring_incident_history (id, organization_id, incident_id, actor_user_id, action, note, created_at) VALUES (?, ?, ?, NULL, 'observed', ?, ?)"
+				).bind(crypto.randomUUID(), asset.organization_id, active.id, `Observation ${observationId}`, now)
+			]);
+			incidentResults.push({ id: active.id, dedupe_key: dedupeKey, status: active.status, severity: active.severity, action: "updated" });
+			continue;
+		}
+		const incidentId = crypto.randomUUID();
+		const title = `AI: ${finding.title}`.slice(0, 200) || "AI monitoring risk detected";
+		const description = `${finding.recommendation}`.slice(0, 1000) || "Review the submitted observation.";
+		const findingSeverity = finding.severity === "high" || finding.severity === "medium" ? finding.severity : "low";
+		try {
+			await env.DB.batch([
+				env.DB.prepare(
+					"INSERT INTO monitoring_incidents (id, organization_id, asset_id, dedupe_key, title, description, severity, status, first_seen_at, last_seen_at, observation_count, last_observation_id, created_at, updated_at) " +
+					"VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, 1, ?, ?, ?)"
+				).bind(incidentId, asset.organization_id, asset.id, dedupeKey, title, description, findingSeverity, observedAt, observedAt, observationId, now, now),
+				env.DB.prepare(
+					"INSERT INTO monitoring_incident_history (id, organization_id, incident_id, actor_user_id, action, note, created_at) VALUES (?, ?, ?, NULL, 'opened', ?, ?)"
+				).bind(crypto.randomUUID(), asset.organization_id, incidentId, `Observation ${observationId}`, now)
+			]);
+		} catch {
+			const raced = await env.DB.prepare(
+				"SELECT id, status, severity FROM monitoring_incidents WHERE organization_id = ? AND asset_id = ? AND dedupe_key = ? AND status IN ('open', 'acknowledged')"
+			).bind(asset.organization_id, asset.id, dedupeKey).first<{ id: string; status: string; severity: string }>();
+			if (!raced) throw new Error("Monitoring incident insert failed");
+			incidentResults.push({ id: raced.id, dedupe_key: dedupeKey, status: raced.status, severity: raced.severity, action: "updated" });
+			continue;
+		}
+		await recordAuditEvent(env, asset.organization_id, null, "monitoring.incident_opened", {
+			incident_id: incidentId,
+			asset_id: asset.id,
+			rule_id: dedupeKey,
+			severity: findingSeverity,
+			source: "ai"
+		});
+		incidentResults.push({ id: incidentId, dedupe_key: dedupeKey, status: "open", severity: findingSeverity, action: "opened" });
+	}
+
 	const securityStatus = securityStatusFor(assessment.outcome, severity);
 	await env.DB.prepare(
 		"UPDATE monitoring_assets SET last_seen_at = CASE WHEN last_seen_at IS NULL OR last_seen_at < ? THEN ? ELSE last_seen_at END, " +
@@ -672,6 +732,7 @@ export async function ingestMonitoringObservation(request: Request, env: Env): P
 		deduplicated: false,
 		observation: saved ? publicObservation(saved, true) : null,
 		assessment: { outcome: assessment.outcome, summary: assessment.summary, findings },
+		ai: aiAssessment,
 		incidents: incidentResults
 	}, 201);
 }

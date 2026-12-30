@@ -8,7 +8,8 @@ const MIGRATION_0003 = readFileSync("migrations/0003_operations.sql", "utf8");
 const MIGRATION_0004 = readFileSync("migrations/0004_enterprise.sql", "utf8");
 const MIGRATION_0005 = readFileSync("migrations/0005_monitoring.sql", "utf8");
 const MIGRATION_0006 = readFileSync("migrations/0006_enterprise_identity_contracts.sql", "utf8");
-const ALL_MIGRATIONS = [MIGRATION_0001, MIGRATION_0002, MIGRATION_0003, MIGRATION_0004, MIGRATION_0005, MIGRATION_0006];
+const MIGRATION_0007 = readFileSync("migrations/0007_admin_chat_audit_billing.sql", "utf8");
+const ALL_MIGRATIONS = [MIGRATION_0001, MIGRATION_0002, MIGRATION_0003, MIGRATION_0004, MIGRATION_0005, MIGRATION_0006, MIGRATION_0007];
 
 function createDatabase(apply: string[] = [MIGRATION_0001]) {
 	const db = new DatabaseSync(":memory:");

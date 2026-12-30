@@ -15,6 +15,9 @@ export interface Env {
 	AI_GATEWAY_URL?: string;
 	AI_GATEWAY_TOKEN?: string;
 	STRIPE_WEBHOOK_SECRET?: string;
+	STRIPE_PRICE_ENTERPRISE_PILOT?: string;
+	STRIPE_PRICE_ENTERPRISE_STANDARD?: string;
+	STRIPE_PRICE_ENTERPRISE_PLUS?: string;
 }
 
 export interface ChatMessage {

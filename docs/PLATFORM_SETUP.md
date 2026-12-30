@@ -78,7 +78,7 @@ Migrations are in `migrations/`: `0001_platform.sql`, `0002_governance.sql`, `00
 
 4. For a separately provisioned remote database, apply with `--remote` only when intentionally operating on that database. Never run this command against production without the organization's deployment approval.
 
-Migration `0001_platform.sql` creates the initial tables. Migration `0002_governance.sql` adds assessment retention, ownership-transfer/deletion support, preserved assessments/invitations on user deletion, retained append-only audit events after organization deletion, and chat tables. Migration `0003_operations.sql` adds per-organization chat retention and immutable audit archives. Keep future schema changes in new numbered migration files; do not edit an already-applied migration.
+Migration `0001_platform.sql` creates the initial tables. Migration `0002_governance.sql` adds assessment retention, ownership-transfer/deletion support, preserved assessments/invitations on user deletion, retained append-only audit events after organization deletion, and chat tables. Migration `0003_operations.sql` adds per-organization chat retention and immutable audit archives. Migration `0004_enterprise.sql` adds enterprise identity, SSO, API keys, SCIM, SIEM, and outbox structures. Migration `0005_monitoring.sql` adds monitoring assets, observations, incidents, and history. Migration `0006_enterprise_identity_contracts.sql` adds SAML, SCIM groups, contracts, and usage metering. Migration `0007_admin_chat_audit_billing.sql` adds organization-controlled chat auditing and billing webhook idempotency. Keep future schema changes in new numbered migration files; do not edit an already-applied migration.
 
 ### Dedicated Preview database
 

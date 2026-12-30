@@ -1,14 +1,41 @@
 #!/usr/bin/env node
 import { readFileSync } from "node:fs";
 
-const secretKeys = new Set(["password", "secret", "token", "apiKey", "clientSecret", "privateKey", "credential"]);
+const secretKeyPattern = /(password|secret|token|api[-_]?key|client[-_]?secret|private[-_]?key|credential|authorization|cookie|session)/i;
+const secretValuePatterns = [
+  /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/i,
+  /\bsk-[A-Za-z0-9]{16,}\b/,
+  /\bsk_(?:live|test)_[A-Za-z0-9]{16,}\b/,
+  /\bgh[pousr]_[A-Za-z0-9]{20,}\b/i,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/i,
+  /\bAKIA[0-9A-Z]{16}\b/,
+  /\bAIza[0-9A-Za-z_-]{30,}\b/,
+  /\bBearer\s+[A-Za-z0-9._~+/-]{16,}/i,
+  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/,
+  /\bxox[baprs]-[A-Za-z0-9-]{15,}\b/i
+];
 
-function redact(value) {
-  if (Array.isArray(value)) return value.map(redact);
+function isSecretKey(key) {
+  return secretKeyPattern.test(String(key));
+}
+
+function redactString(value) {
+  for (const pattern of secretValuePatterns) {
+    if (pattern.test(value)) return "[REDACTED]";
+  }
+  return value;
+}
+
+function redact(value, key = "") {
+  if (typeof value === "string") {
+    if (isSecretKey(key)) return "[REDACTED]";
+    return redactString(value);
+  }
+  if (Array.isArray(value)) return value.map((item, index) => redact(item, `${key}[${index}]`));
   if (value && typeof value === "object") {
     const result = {};
-    for (const [key, child] of Object.entries(value)) {
-      result[key] = secretKeys.has(key) ? "[REDACTED]" : redact(child);
+    for (const [childKey, child] of Object.entries(value)) {
+      result[childKey] = isSecretKey(childKey) ? "[REDACTED]" : redact(child, childKey);
     }
     return result;
   }
@@ -33,6 +60,18 @@ for (let i = 0; i < args.length; i += 2) {
 }
 
 if (!options.endpoint || !options.token || !options.file) usage();
+
+let endpointUrl;
+try {
+  endpointUrl = new URL(options.endpoint);
+} catch {
+  console.error("Endpoint must be a valid URL");
+  process.exit(1);
+}
+if (endpointUrl.protocol !== "https:") {
+  console.error("Collector endpoint must use HTTPS");
+  process.exit(1);
+}
 
 let observation;
 try {

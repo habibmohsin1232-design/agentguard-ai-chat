@@ -10,28 +10,46 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    env:
+      R2_BUCKET: ${{ vars.D1_BACKUP_R2_BUCKET }}
+      BACKUP_PREFIX: ${{ vars.D1_BACKUP_PREFIX || 'd1-backups' }}
+      DATABASE_NAME: ${{ vars.D1_DATABASE_NAME || 'agentguard-db' }}
     steps:
       - uses: actions/checkout@v4
       - uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: d1 export agentguard-db --remote --output d1-backup.sql
+          command: d1 export ${{ env.DATABASE_NAME }} --remote --output d1-backup.sql
       - name: Create manifest and checksum
         run: |
+          set -euo pipefail
           sha256sum d1-backup.sql > d1-backup.sql.sha256
           cat > d1-backup.manifest.json <<EOF
           {
             "format": "agentguard-d1-backup-v1",
             "createdAt": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
-            "database": "agentguard-db",
+            "database": "${DATABASE_NAME}",
             "file": "d1-backup.sql",
             "sha256": "$(sha256sum d1-backup.sql | awk '{print $1}')"
           }
           EOF
-      - name: Upload to R2
-        env:
-          R2_BUCKET: ${{ vars.D1_BACKUP_R2_BUCKET }}
+      - name: Upload backup, manifest, and checksum to R2
         run: |
-          echo "Configure R2 upload with wrangler r2 object put or an R2-compatible client in this step."
-          echo "Example: npx wrangler r2 object put \"$R2_BUCKET/d1-backups/$(date -u +%Y/%m/%d)/d1-backup.sql\" --file d1-backup.sql"
+          set -euo pipefail
+          if [ -z "${R2_BUCKET}" ]; then
+            echo "D1_BACKUP_R2_BUCKET variable is required" >&2
+            exit 1
+          fi
+          prefix="${BACKUP_PREFIX}/$(date -u +%Y/%m/%d)"
+          npx wrangler r2 object put "${R2_BUCKET}/${prefix}/d1-backup.sql" --file d1-backup.sql
+          npx wrangler r2 object put "${R2_BUCKET}/${prefix}/d1-backup.sql.sha256" --file d1-backup.sql.sha256
+          npx wrangler r2 object put "${R2_BUCKET}/${prefix}/d1-backup.manifest.json" --file d1-backup.manifest.json
+      - name: Verify uploaded objects
+        run: |
+          set -euo pipefail
+          prefix="${BACKUP_PREFIX}/$(date -u +%Y/%m/%d)"
+          npx wrangler r2 object get "${R2_BUCKET}/${prefix}/d1-backup.sql" --file /tmp/verify-d1-backup.sql
+          npx wrangler r2 object get "${R2_BUCKET}/${prefix}/d1-backup.manifest.json" --file /tmp/verify-d1-backup.manifest.json
+          npx wrangler r2 object get "${R2_BUCKET}/${prefix}/d1-backup.sql.sha256" --file /tmp/verify-d1-backup.sql.sha256
+          test "$(sha256sum /tmp/verify-d1-backup.sql | awk '{print $1}')" = "$(sha256sum d1-backup.sql | awk '{print $1}')"

@@ -108,6 +108,21 @@
         <section id="audit-section" class="card">
           <h2>Audit log</h2><p class="muted">Append-only organization security events. Old events can be sealed into immutable organization-scoped archives; individual events are never deleted.</p><div class="row"><button id="audit-refresh" class="secondary" type="button">Refresh audit log</button><button id="audit-export-button" class="secondary" type="button">Export audit log</button><button id="audit-archive-button" class="secondary" type="button">Archive old events</button></div><p id="audit-message" class="notice" role="status"></p><div id="audit-list" class="list"></div><h3>Sealed audit archives</h3><div id="audit-archive-list" class="list"></div>
         </section>
+        <section id="chat-audit-section" class="card full">
+          <h2>Chat audit (administrator)</h2>
+          <p class="muted">Chat auditing is disabled by default. Enable it only for authorized compliance review; access requires a reason and is logged.</p>
+          <div class="row">
+            <label><input id="chat-audit-enabled" type="checkbox"> Enable chat auditing</label>
+            <button id="chat-audit-config-button" class="secondary fixed" type="button">Save setting</button>
+          </div>
+          <div class="row">
+            <label>Access reason<input id="chat-audit-reason" maxlength="500" placeholder="Why are you reviewing chat history?"></label>
+            <button id="chat-audit-refresh" class="secondary fixed" type="button">Load history</button>
+            <button id="chat-audit-export" class="secondary fixed" type="button">Export</button>
+          </div>
+          <p id="chat-audit-message" class="notice" role="status"></p>
+          <div id="chat-audit-list" class="list"></div>
+        </section>
         <section id="account-security-section" class="card full">
           <h2>Account security</h2>
           <p id="security-status" class="muted">Sign in to load account security status.</p>
