@@ -37,6 +37,14 @@
         </form>
         <p id="auth-message" class="notice" role="status" aria-live="polite"></p>
         <div class="row"><button id="auth-mode" class="secondary" type="button">Create an account</button><button id="forgot-link" class="secondary" type="button">Forgot password?</button></div>
+        <div class="row"><label>Organization ID for SSO<input id="sso-org-id" maxlength="100" autocomplete="off" placeholder="Organization ID"></label><button id="sso-login-button" class="secondary fixed" type="button">Sign in with SSO</button></div>
+      </div>
+      <div id="mfa-login-card" class="card" hidden>
+        <h2>Two-factor verification</h2>
+        <p class="muted">Enter a code from your authenticator app or one unused recovery code.</p>
+        <form id="mfa-login-form" class="stack"><label>Authenticator or recovery code<input name="code" autocomplete="one-time-code" required maxlength="100"></label><button type="submit">Verify and sign in</button></form>
+        <p id="mfa-login-message" class="notice" role="status"></p>
+        <button id="mfa-login-cancel" class="secondary" type="button">Cancel</button>
       </div>
       <div id="forgot-card" class="card" hidden>
         <h2>Reset your password</h2><p class="muted">If an account matches the address, instructions will be emailed.</p>
@@ -52,7 +60,7 @@
       <div class="grid">
         <section class="card full">
           <div class="row"><div><h2>Organization workspace</h2><p class="muted">Your organization membership controls every data request on the server.</p></div><form id="organization-form" class="row"><label>New organization<input name="name" maxlength="100" required aria-label="New organization name"></label><button class="fixed" type="submit">Create</button></form></div>
-          <form id="organization-settings-form" class="row" hidden><label>Organization name<input name="name" maxlength="100" required aria-label="Organization name"></label><button class="fixed secondary" type="submit">Save settings</button></form>
+          <form id="organization-settings-form" class="row" hidden><label>Organization name<input name="name" maxlength="100" required aria-label="Organization name"></label><label>Assessment retention (days)<input name="assessmentRetentionDays" type="number" min="1" max="3650" required aria-label="Assessment retention in days"></label><label>Chat retention (days, blank = default)<input name="chatRetentionDays" type="number" min="1" max="365" aria-label="Chat retention in days"></label><button class="fixed secondary" type="submit">Save settings</button></form>
           <p id="workspace-message" class="notice" role="status"></p>
         </section>
         <section id="assessment-section" class="card">
@@ -78,26 +86,176 @@
           <div id="assessment-result" class="list" aria-live="polite"></div>
         </section>
         <section id="history-section" class="card">
-          <h2>Assessment history</h2><div class="row"><label>Severity<select id="severity-filter"><option value="">All severities</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option></select></label><button id="history-refresh" class="secondary fixed" type="button">Refresh</button></div>
+          <h2>Assessment history</h2><div class="row"><label>Severity<select id="severity-filter"><option value="">All severities</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option></select></label><button id="history-refresh" class="secondary fixed" type="button">Refresh</button><button id="assessment-export-button" class="secondary fixed" type="button">Export all</button></div>
           <div id="history-list" class="list"><p class="muted">Select an organization to load history.</p></div>
           <div class="row"><button id="history-previous" class="secondary" type="button">Previous</button><span id="history-page" class="muted">Page 1</span><button id="history-next" class="secondary" type="button">Next</button></div>
         </section>
         <section id="members-section" class="card">
           <h2>Members</h2><form id="invite-form" class="stack"><label>Invite email<input name="email" type="email" required maxlength="254"></label><label>Role<select name="role"><option value="analyst">Analyst</option><option value="viewer">Viewer</option><option value="admin">Admin</option></select></label><button type="submit">Send invitation</button></form>
           <p id="member-message" class="notice" role="status"></p><div id="member-list" class="list"></div>
+          <h3>Pending invitations</h3><div id="invitation-list" class="list"></div>
         </section>
         <section id="audit-section" class="card">
-          <h2>Audit log</h2><p class="muted">Append-only organization security events.</p><button id="audit-refresh" class="secondary" type="button">Refresh audit log</button><div id="audit-list" class="list"></div>
+          <h2>Audit log</h2><p class="muted">Append-only organization security events. Old events can be sealed into immutable organization-scoped archives; individual events are never deleted.</p><div class="row"><button id="audit-refresh" class="secondary" type="button">Refresh audit log</button><button id="audit-export-button" class="secondary" type="button">Export audit log</button><button id="audit-archive-button" class="secondary" type="button">Archive old events</button></div><p id="audit-message" class="notice" role="status"></p><div id="audit-list" class="list"></div><h3>Sealed audit archives</h3><div id="audit-archive-list" class="list"></div>
+        </section>
+        <section id="account-security-section" class="card full">
+          <h2>Account security</h2>
+          <p id="security-status" class="muted">Sign in to load account security status.</p>
+          <form id="step-up-form" class="row">
+            <label>Current password<input name="password" type="password" autocomplete="current-password" required maxlength="128"></label>
+            <label>MFA or recovery code<input name="code" autocomplete="one-time-code" maxlength="100"></label>
+            <button class="fixed secondary" type="submit">Verify identity</button>
+          </form>
+          <p id="step-up-message" class="notice" role="status"></p>
+          <h3>Multi-factor authentication</h3>
+          <p id="mfa-status" class="muted"></p>
+          <form id="mfa-setup-form" class="row">
+            <label>Current password<input name="password" type="password" autocomplete="current-password" required maxlength="128"></label>
+            <button class="fixed" type="submit">Set up MFA</button>
+          </form>
+          <p id="mfa-message" class="notice" role="status"></p>
+          <div id="mfa-setup-details" class="list" hidden></div>
+          <form id="mfa-confirm-form" class="row" hidden>
+            <label>Authenticator code<input name="code" inputmode="numeric" autocomplete="one-time-code" required maxlength="6"></label>
+            <button class="fixed" type="submit">Enable MFA</button>
+          </form>
+          <div id="mfa-recovery-codes" class="list" hidden></div>
+          <form id="mfa-disable-form" class="row" hidden>
+            <label>Current password<input name="password" type="password" autocomplete="current-password" required maxlength="128"></label>
+            <label>Authenticator or recovery code<input name="code" autocomplete="one-time-code" required maxlength="100"></label>
+            <button class="fixed danger" type="submit">Disable MFA</button>
+          </form>
+          <form id="mfa-recovery-form" class="row" hidden>
+            <label>Current password<input name="password" type="password" autocomplete="current-password" required maxlength="128"></label>
+            <label>Authenticator or recovery code<input name="code" autocomplete="one-time-code" required maxlength="100"></label>
+            <button class="fixed secondary" type="submit">Regenerate recovery codes</button>
+          </form>
+          <h3>Active sessions</h3>
+          <div class="row"><button id="sessions-refresh" class="secondary fixed" type="button">Refresh sessions</button><button id="sessions-revoke-others" class="danger fixed" type="button">Sign out other sessions</button></div>
+          <div id="session-list" class="list"></div>
+          <form id="change-password-form" class="row">
+            <label>Current password<input name="currentPassword" type="password" autocomplete="current-password" required maxlength="128"></label>
+            <label>New password<input name="newPassword" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></label>
+            <button class="fixed secondary" type="submit">Change password</button>
+          </form>
+          <p id="password-message" class="notice" role="status"></p>
+        </section>
+        <section id="enterprise-section" class="card full">
+          <h2>Enterprise security status and data governance</h2>
+          <p class="muted">Status is read from the server for your account and the active organization. Secrets are never shown.</p>
+          <div class="row"><button id="enterprise-refresh" class="secondary fixed" type="button">Refresh status</button><button id="governance-export-button" class="secondary fixed" type="button">Export organization data</button><button id="governance-purge-button" class="danger fixed" type="button">Purge expired data</button></div>
+          <p id="enterprise-message" class="notice" role="status"></p>
+          <div id="enterprise-status" class="list"></div>
+          <div id="governance-status" class="list"></div>
+        </section>
+        <section id="api-keys-section" class="card">
+          <h2>Enterprise API keys</h2>
+          <p class="muted">Scoped organization API keys are shown once at creation or rotation. Only a hash is stored.</p>
+          <form id="api-key-form" class="stack">
+            <label>Key name<input name="name" maxlength="100" required></label>
+            <fieldset><legend>Scopes</legend>
+              <label><input type="checkbox" name="scope" value="org:read"> Read organization</label>
+              <label><input type="checkbox" name="scope" value="members:read"> Read members</label>
+              <label><input type="checkbox" name="scope" value="assess:read"> Read assessments</label>
+              <label><input type="checkbox" name="scope" value="assess:create"> Create assessments</label>
+              <label><input type="checkbox" name="scope" value="assess:manage"> Delete assessments</label>
+              <label><input type="checkbox" name="scope" value="audit:read"> Read audit log</label>
+              <label><input type="checkbox" name="scope" value="chat:use"> Use AI assistant</label>
+            </fieldset>
+            <label>Expires in days<input name="expiresInDays" type="number" min="1" max="730" value="90" required></label>
+            <button type="submit">Create API key</button>
+          </form>
+          <p id="api-key-message" class="notice" role="status"></p>
+          <div id="api-key-created" class="list" hidden></div>
+          <div id="api-key-list" class="list"></div>
+        </section>
+        <section id="sso-section" class="card">
+          <h2>Single sign-on (OIDC)</h2>
+          <p class="muted">Uses OpenID Connect discovery, PKCE, state, nonce, JWKS signature checks, and verified-email linking. Client secrets are encrypted at rest.</p>
+          <form id="sso-form" class="stack">
+            <label>Provider name<input name="providerName" maxlength="100" required></label>
+            <label>Issuer URL<input name="issuer" type="url" maxlength="2048" required placeholder="https://idp.example.com"></label>
+            <label>Client ID<input name="clientId" maxlength="300" required></label>
+            <label>Client secret (leave blank to keep the current secret)<input name="clientSecret" type="password" autocomplete="new-password" maxlength="1000"></label>
+            <label>Scopes<input name="scopes" maxlength="300" value="openid profile email"></label>
+            <label>Auto-provisioned role<select name="defaultRole"><option value="viewer">Viewer</option><option value="analyst">Analyst</option></select></label>
+            <label><input type="checkbox" name="autoProvision" checked> Auto-provision new users into this organization</label>
+            <label><input type="checkbox" name="enabled" checked> SSO enabled</label>
+            <button type="submit">Save SSO settings</button>
+          </form>
+          <p id="sso-message" class="notice" role="status"></p>
+          <p id="sso-status" class="muted"></p>
+          <button id="sso-disable-button" class="danger" type="button">Disable SSO</button>
+        </section>
+        <section id="scim-section" class="card">
+          <h2>SCIM 2.0 provisioning</h2>
+          <p class="muted">SCIM base URL: <span id="scim-base-url"></span>. SCIM tokens are shown once and only a hash is stored.</p>
+          <form id="scim-token-form" class="row">
+            <label>Token name<input name="name" maxlength="100" required></label>
+            <label>Provisioned role<select name="role"><option value="viewer">Viewer</option><option value="analyst">Analyst</option></select></label>
+            <button class="fixed" type="submit">Create SCIM token</button>
+          </form>
+          <p id="scim-message" class="notice" role="status"></p>
+          <div id="scim-token-created" class="list" hidden></div>
+          <div id="scim-token-list" class="list"></div>
+        </section>
+        <section id="siem-section" class="card full">
+          <h2>SIEM webhook and security event outbox</h2>
+          <p class="muted">HTTPS-only endpoints. Payloads contain event metadata only. Secrets are encrypted and redacted. Delivery uses retries and dead-letter handling.</p>
+          <form id="siem-form" class="stack">
+            <label>SIEM webhook URL<input name="url" type="url" maxlength="2048" placeholder="https://siem.example.com/events"></label>
+            <label>Signing secret (leave blank to keep the current secret)<input name="secret" type="password" autocomplete="new-password" maxlength="500"></label>
+            <label>Subscribed events (comma separated, * for all)<input name="subscribedEvents" maxlength="1000" value="*"></label>
+            <label><input type="checkbox" name="enabled" checked> SIEM delivery enabled</label>
+            <button type="submit">Save SIEM webhook</button>
+          </form>
+          <p id="siem-message" class="notice" role="status"></p>
+          <p id="siem-status" class="muted"></p>
+          <div class="row"><button id="siem-test-button" class="secondary fixed" type="button">Send test event</button><button id="siem-remove-button" class="danger fixed" type="button">Remove SIEM webhook</button></div>
+          <h3>Security event outbox</h3>
+          <p id="outbox-status" class="muted"></p>
+          <div class="row"><button id="outbox-refresh" class="secondary fixed" type="button">Refresh outbox</button><button id="outbox-process-button" class="secondary fixed" type="button">Process due events</button></div>
+          <p id="outbox-message" class="notice" role="status"></p>
+          <div id="outbox-list" class="list"></div>
+        </section>
+        <section id="account-section" class="card full">
+          <h2>Account and organization controls</h2>
+          <p class="muted">Export your account data or perform sensitive actions with password confirmation.</p>
+          <div class="row"><button id="account-export-button" class="secondary" type="button">Export my data</button></div>
+          <p id="account-message" class="notice" role="status"></p>
+          <form id="account-delete-form" class="stack">
+            <h3>Delete account</h3>
+            <p class="muted">Transfer ownership of every organization you own before deleting your account. Type DELETE and enter your current password.</p>
+            <label>Current password<input name="password" type="password" autocomplete="current-password" minlength="12" maxlength="128" required></label>
+            <label>Confirmation<input name="confirm" autocomplete="off" required placeholder="DELETE"></label>
+            <button class="danger" type="submit">Delete account</button>
+          </form>
+          <form id="transfer-form" class="stack" hidden>
+            <h3>Transfer organization ownership</h3>
+            <label>New owner<select id="transfer-owner" name="userId" required></select></label>
+            <label>Current password<input name="password" type="password" autocomplete="current-password" minlength="12" maxlength="128" required></label>
+            <label>Confirmation<input name="confirm" autocomplete="off" required placeholder="TRANSFER"></label>
+            <button class="danger" type="submit">Transfer ownership</button>
+          </form>
+          <form id="organization-delete-form" class="stack" hidden>
+            <h3>Delete organization</h3>
+            <p class="muted">This removes organization assessments, invitations, chat history, and memberships. Append-only audit events are retained. Type the organization name and enter your current password.</p>
+            <label>Organization name<input name="confirm" autocomplete="off" required></label>
+            <label>Current password<input name="password" type="password" autocomplete="current-password" minlength="12" maxlength="128" required></label>
+            <button class="danger" type="submit">Delete organization</button>
+          </form>
         </section>
         <section id="chat-section" class="card full">
-          <h2>AI security assistant</h2><p class="muted">Defensive guidance only. The assistant does not execute tools or access organization records.</p>
+          <h2>AI security assistant</h2><p class="muted">Defensive guidance only. The assistant does not execute tools or access organization records. Saved conversations belong only to you in this organization and expire after the organization chat retention period (default 30 days).</p>
+          <div class="row"><button id="chat-new-button" class="secondary" type="button">New conversation</button></div>
+          <h3>Saved conversations</h3><div id="chat-history" class="list"></div>
           <div id="chat-messages" class="chat-log" role="log" aria-live="polite"></div>
           <form id="chat-form" class="stack"><label for="user-input">Message</label><textarea id="user-input" rows="2" maxlength="6000" required aria-describedby="chat-status"></textarea><div class="row"><span id="chat-status" class="notice" role="status"></span><button id="send-button" class="fixed" type="submit">Send</button></div></form>
         </section>
       </div>
     </section>
   </main>
-  <footer>AgentGuard Global · Read-only configuration assessment · No external tools are executed</footer>
+  <footer>AgentGuard Global · Read-only configuration assessment · No external tools are executed · Persistent chat history retention follows organization settings (default 30 days)</footer>
   <script src="/agentguard.js" defer></script>
 </body>
 </html>

@@ -1,15 +1,21 @@
 name: AgentGuard Security Tests
 
 on:
+  push:
+  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: agentguard-checks-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   platform-checks:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
 
     steps:
       - name: Checkout repository
@@ -18,7 +24,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
 
       - name: Install dependencies
@@ -26,6 +32,15 @@ jobs:
 
       - name: Run tests
         run: npm test
+
+      - name: Run migration upgrade tests
+        run: npm run test:migrations
+
+      - name: Install Playwright Chromium headless shell
+        run: npx --no-install playwright install --with-deps chromium --only-shell
+
+      - name: Run browser end-to-end tests
+        run: npm run test:e2e
 
       - name: Type-check and Wrangler dry-run
         run: npm run check

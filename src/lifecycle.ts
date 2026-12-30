@@ -1,0 +1,205 @@
+import type { Env } from "./types";
+import { nowSeconds } from "./http";
+import { recordAuditEvent } from "./audit";
+
+const DEFAULT_CHAT_RETENTION_DAYS = 30;
+const DEFAULT_ASSESSMENT_RETENTION_DAYS = 365;
+const ACCEPTED_INVITATION_RETENTION_SECONDS = 30 * 86400;
+
+function boundedDays(value: unknown, fallback: number, maximum: number): number {
+	const parsed = typeof value === "string" && /^\d+$/.test(value.trim()) ? Number(value.trim()) : typeof value === "number" ? value : Number.NaN;
+	return Number.isInteger(parsed) && parsed >= 1 && parsed <= maximum ? parsed : fallback;
+}
+
+export function deploymentChatRetentionDays(env: Pick<Env, "CHAT_RETENTION_DAYS">): number {
+	return boundedDays(env.CHAT_RETENTION_DAYS, DEFAULT_CHAT_RETENTION_DAYS, 365);
+}
+
+function organizationRetention(env: Env, row: { chat_retention_days?: number | null; assessment_retention_days?: number | null }) {
+	const chatDays = boundedDays(row.chat_retention_days, deploymentChatRetentionDays(env), 365);
+	const assessmentDays = boundedDays(row.assessment_retention_days, DEFAULT_ASSESSMENT_RETENTION_DAYS, 3650);
+	return { chatDays, assessmentDays };
+}
+
+export interface MaintenanceResult {
+	sessionsRemoved: number;
+	resetsRemoved: number;
+	invitationsRemoved: number;
+	rateLimitsRemoved: number;
+	mfaChallengesRemoved: number;
+	ssoStatesRemoved: number;
+	outboxRowsRemoved: number;
+	chatRemoved: number;
+	assessmentsRemoved: number;
+	generatedAt: number;
+}
+
+export async function runScheduledMaintenance(env: Env, now = nowSeconds()): Promise<MaintenanceResult> {
+	const invitationCutoff = now - ACCEPTED_INVITATION_RETENTION_SECONDS;
+	const outboxCutoff = now - 30 * 86400;
+	const deadLetterCutoff = now - 180 * 86400;
+	const cleanup = await env.DB.batch([
+		env.DB.prepare("DELETE FROM sessions WHERE expires_at <= ?").bind(now),
+		env.DB.prepare("DELETE FROM password_resets WHERE expires_at <= ? OR used_at IS NOT NULL").bind(now),
+		env.DB.prepare("DELETE FROM invitations WHERE expires_at <= ? OR (accepted_at IS NOT NULL AND accepted_at <= ?)").bind(now, invitationCutoff),
+		env.DB.prepare("DELETE FROM rate_limits WHERE expires_at <= ?").bind(now),
+		env.DB.prepare("DELETE FROM mfa_challenges WHERE expires_at <= ?").bind(now),
+		env.DB.prepare("DELETE FROM oidc_login_states WHERE expires_at <= ?").bind(now),
+		env.DB.prepare("DELETE FROM security_event_outbox WHERE status IN ('delivered', 'skipped') AND created_at <= ?").bind(outboxCutoff),
+		env.DB.prepare("DELETE FROM security_event_outbox WHERE status = 'dead_letter' AND created_at <= ?").bind(deadLetterCutoff)
+	]);
+	const changes = cleanup.map(result => result.meta.changes ?? 0);
+	const organizations = await env.DB.prepare(
+		"SELECT id, chat_retention_days, assessment_retention_days FROM organizations"
+	).bind().all<{ id: string; chat_retention_days: number | null; assessment_retention_days: number | null }>();
+	let chatRemoved = 0;
+	let assessmentsRemoved = 0;
+	for (const organization of organizations.results) {
+		const retention = organizationRetention(env, organization);
+		const chatCutoff = now - retention.chatDays * 86400;
+		const assessmentCutoff = now - retention.assessmentDays * 86400;
+		const results = await env.DB.batch([
+			env.DB.prepare(
+				"DELETE FROM chat_conversations WHERE organization_id = ? AND (expires_at <= ? OR updated_at <= ? OR user_id NOT IN (SELECT user_id FROM organization_members WHERE organization_id = ?))"
+			).bind(organization.id, now, chatCutoff, organization.id),
+			env.DB.prepare("DELETE FROM assessments WHERE organization_id = ? AND created_at <= ?").bind(organization.id, assessmentCutoff)
+		]);
+		const removedChat = results[0]?.meta.changes ?? 0;
+		const removedAssessments = results[1]?.meta.changes ?? 0;
+		chatRemoved += removedChat;
+		assessmentsRemoved += removedAssessments;
+		if (removedChat > 0 || removedAssessments > 0) {
+			await recordAuditEvent(env, organization.id, null, "data.scheduled_retention_purged", {
+				chat_conversations_removed: removedChat,
+				assessments_removed: removedAssessments
+			}, { createdAt: now, queueOutbox: false });
+		}
+	}
+	return {
+		sessionsRemoved: changes[0] ?? 0,
+		resetsRemoved: changes[1] ?? 0,
+		invitationsRemoved: changes[2] ?? 0,
+		rateLimitsRemoved: changes[3] ?? 0,
+		mfaChallengesRemoved: changes[4] ?? 0,
+		ssoStatesRemoved: changes[5] ?? 0,
+		outboxRowsRemoved: (changes[6] ?? 0) + (changes[7] ?? 0),
+		chatRemoved,
+		assessmentsRemoved,
+		generatedAt: now
+	};
+}
+
+export async function purgeOrganizationData(env: Env, orgId: string, actorId: string, now = nowSeconds()) {
+	const organization = await env.DB.prepare(
+		"SELECT chat_retention_days, assessment_retention_days FROM organizations WHERE id = ?"
+	).bind(orgId).first<{ chat_retention_days: number | null; assessment_retention_days: number | null }>();
+	if (!organization) return null;
+	const retention = organizationRetention(env, organization);
+	const chatCutoff = now - retention.chatDays * 86400;
+	const assessmentCutoff = now - retention.assessmentDays * 86400;
+	const invitationCutoff = now - ACCEPTED_INVITATION_RETENTION_SECONDS;
+	const results = await env.DB.batch([
+		env.DB.prepare(
+			"DELETE FROM chat_conversations WHERE organization_id = ? AND (expires_at <= ? OR updated_at <= ? OR user_id NOT IN (SELECT user_id FROM organization_members WHERE organization_id = ?))"
+		).bind(orgId, now, chatCutoff, orgId),
+		env.DB.prepare("DELETE FROM assessments WHERE organization_id = ? AND created_at <= ?").bind(orgId, assessmentCutoff),
+		env.DB.prepare("DELETE FROM invitations WHERE organization_id = ? AND (expires_at <= ? OR (accepted_at IS NOT NULL AND accepted_at <= ?))").bind(orgId, now, invitationCutoff)
+	]);
+	const summary = {
+		chat_conversations_removed: results[0]?.meta.changes ?? 0,
+		assessments_removed: results[1]?.meta.changes ?? 0,
+		invitations_removed: results[2]?.meta.changes ?? 0,
+		generatedAt: now
+	};
+	await recordAuditEvent(env, orgId, actorId, "data.retention_purged", summary);
+	return summary;
+}
+
+export async function organizationGovernanceSummary(env: Env, orgId: string) {
+	const organization = await env.DB.prepare(
+		"SELECT id, name, created_at, assessment_retention_days, chat_retention_days FROM organizations WHERE id = ?"
+	).bind(orgId).first<{ id: string; name: string; created_at: number; assessment_retention_days: number; chat_retention_days: number | null }>();
+	if (!organization) return null;
+	const counts = await env.DB.batch([
+		env.DB.prepare("SELECT COUNT(*) AS count FROM organization_members WHERE organization_id = ?").bind(orgId),
+		env.DB.prepare("SELECT COUNT(*) AS count FROM invitations WHERE organization_id = ? AND accepted_at IS NULL AND expires_at > ?").bind(orgId, nowSeconds()),
+		env.DB.prepare("SELECT COUNT(*) AS count FROM assessments WHERE organization_id = ?").bind(orgId),
+		env.DB.prepare("SELECT COUNT(*) AS count FROM chat_conversations WHERE organization_id = ?").bind(orgId),
+		env.DB.prepare("SELECT COUNT(*) AS count FROM audit_logs WHERE organization_id = ?").bind(orgId),
+		env.DB.prepare("SELECT COUNT(*) AS count FROM audit_archives WHERE organization_id = ?").bind(orgId),
+		env.DB.prepare("SELECT COUNT(*) AS count FROM api_keys WHERE organization_id = ? AND revoked_at IS NULL AND expires_at > ?").bind(orgId, nowSeconds()),
+		env.DB.prepare("SELECT COUNT(*) AS count FROM scim_tokens WHERE organization_id = ? AND revoked_at IS NULL").bind(orgId),
+		env.DB.prepare("SELECT COUNT(*) AS count FROM security_event_outbox WHERE organization_id = ? AND status = 'pending'").bind(orgId),
+		env.DB.prepare("SELECT COUNT(*) AS count FROM security_event_outbox WHERE organization_id = ? AND status = 'dead_letter'").bind(orgId)
+	]);
+	const value = (index: number): number => Number((counts[index]?.results?.[0] as { count?: number } | undefined)?.count ?? 0);
+	const sso = await env.DB.prepare("SELECT enabled FROM organization_sso_configs WHERE organization_id = ?").bind(orgId).first<{ enabled: number }>();
+	const siem = await env.DB.prepare("SELECT enabled FROM organization_siem_webhooks WHERE organization_id = ?").bind(orgId).first<{ enabled: number }>();
+	return {
+		organization: {
+			...organization,
+			effective_chat_retention_days: organizationRetention(env, organization).chatDays
+		},
+		counts: {
+			members: value(0),
+			pendingInvitations: value(1),
+			assessments: value(2),
+			chatConversations: value(3),
+			auditLogs: value(4),
+			auditArchives: value(5),
+			activeApiKeys: value(6),
+			activeScimTokens: value(7),
+			outboxPending: value(8),
+			outboxDeadLetter: value(9)
+		},
+		features: {
+			ssoConfigured: Boolean(sso),
+			ssoEnabled: Boolean(sso?.enabled),
+			siemConfigured: Boolean(siem),
+			siemEnabled: Boolean(siem?.enabled)
+		}
+	};
+}
+
+export async function exportOrganizationData(env: Env, orgId: string) {
+	const governance = await organizationGovernanceSummary(env, orgId);
+	if (!governance) return null;
+	const members = await env.DB.prepare(
+		"SELECT u.id AS user_id, u.email, u.display_name, m.role, m.joined_at FROM organization_members m JOIN users u ON u.id = m.user_id WHERE m.organization_id = ? ORDER BY u.email"
+	).bind(orgId).all();
+	const invitations = await env.DB.prepare(
+		"SELECT id, email, role, created_at, expires_at, accepted_at FROM invitations WHERE organization_id = ? ORDER BY created_at DESC LIMIT 500"
+	).bind(orgId).all();
+	const assessments = await env.DB.prepare(
+		"SELECT id, created_by, outcome, severity, findings_json, rule_version, created_at FROM assessments WHERE organization_id = ? ORDER BY created_at DESC LIMIT 500"
+	).bind(orgId).all();
+	const apiKeys = await env.DB.prepare(
+		"SELECT id, name, key_prefix, scopes_json, created_by, created_at, expires_at, revoked_at, rotated_at, last_used_at FROM api_keys WHERE organization_id = ? ORDER BY created_at DESC"
+	).bind(orgId).all();
+	const scimTokens = await env.DB.prepare(
+		"SELECT id, name, token_prefix, role, created_by, created_at, revoked_at, last_used_at FROM scim_tokens WHERE organization_id = ? ORDER BY created_at DESC"
+	).bind(orgId).all();
+	const sso = await env.DB.prepare(
+		"SELECT provider_name, issuer, client_id, scopes, enabled, auto_provision, default_role, created_at, updated_at FROM organization_sso_configs WHERE organization_id = ?"
+	).bind(orgId).first();
+	const siem = await env.DB.prepare(
+		"SELECT url, enabled, subscribed_events_json, created_at, updated_at, last_delivery_at, last_status FROM organization_siem_webhooks WHERE organization_id = ?"
+	).bind(orgId).first();
+	const archives = await env.DB.prepare(
+		"SELECT id, period_start, period_end, event_count, digest_sha256, hmac_sha256, created_at FROM audit_archives WHERE organization_id = ? ORDER BY created_at DESC"
+	).bind(orgId).all();
+	return {
+		product: "AgentGuard Global",
+		exportedAt: new Date().toISOString(),
+		organizationId: orgId,
+		governance,
+		members: members.results,
+		invitations: invitations.results,
+		assessments: assessments.results,
+		apiKeys: apiKeys.results,
+		scimTokens: scimTokens.results,
+		sso,
+		siem,
+		auditArchives: archives.results
+	};
+}

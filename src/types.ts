@@ -6,6 +6,14 @@ export interface Env {
 	EMAIL_API_KEY?: string;
 	EMAIL_FROM?: string;
 	PUBLIC_APP_URL?: string;
+	CHAT_RETENTION_DAYS?: string;
+	AUDIT_ARCHIVE_AFTER_DAYS?: string;
+	SECURITY_ALERT_WEBHOOK_URL?: string;
+	SECURITY_ALERT_WEBHOOK_TOKEN?: string;
+	CREDENTIAL_ENCRYPTION_KEY?: string;
+	AUDIT_ARCHIVE_HMAC_KEY?: string;
+	AI_GATEWAY_URL?: string;
+	AI_GATEWAY_TOKEN?: string;
 }
 
 export interface ChatMessage {
@@ -25,4 +33,7 @@ export interface SessionContext {
 	user: AuthUser;
 	sessionId: string;
 	csrfToken: string;
+	viaApiKey?: boolean;
+	stepUpAt?: number | null;
+	createdAt?: number;
 }

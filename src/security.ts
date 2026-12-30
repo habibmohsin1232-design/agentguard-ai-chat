@@ -1,4 +1,4 @@
-import type { Role } from "./types";
+import type { Env, Role } from "./types";
 
 const PASSWORD_ITERATIONS = 210_000;
 const PASSWORD_BYTES = 32;
@@ -23,6 +23,87 @@ export function fromBase64Url(value: string): Uint8Array {
 export async function sha256(value: string): Promise<string> {
 	const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
 	return toBase64Url(new Uint8Array(digest));
+}
+
+function decodeKeyBytes(value: unknown): Uint8Array | null {
+	if (typeof value !== "string") return null;
+	const trimmed = value.trim();
+	if (!trimmed || trimmed.length > 4096) return null;
+	try {
+		const bytes = fromBase64Url(trimmed);
+		return bytes.length === 32 ? bytes : null;
+	} catch {
+		return null;
+	}
+}
+
+export function validEncryptionKey(value: unknown): boolean {
+	return decodeKeyBytes(value) !== null;
+}
+
+export function validHmacKey(value: unknown): boolean {
+	return typeof value === "string" && value.trim().length >= 32 && value.trim().length <= 4096;
+}
+
+export async function hmacSha256Base64Url(key: string, data: string | Uint8Array): Promise<string> {
+	const cryptoKey = await crypto.subtle.importKey(
+		"raw",
+		new TextEncoder().encode(key),
+		{ name: "HMAC", hash: "SHA-256" },
+		false,
+		["sign"]
+	);
+	const input = typeof data === "string" ? new TextEncoder().encode(data) : data;
+	const signature = await crypto.subtle.sign("HMAC", cryptoKey, input);
+	return toBase64Url(new Uint8Array(signature));
+}
+
+export async function hmacSha256Hex(key: string, data: string | Uint8Array): Promise<string> {
+	const cryptoKey = await crypto.subtle.importKey(
+		"raw",
+		new TextEncoder().encode(key),
+		{ name: "HMAC", hash: "SHA-256" },
+		false,
+		["sign"]
+	);
+	const input = typeof data === "string" ? new TextEncoder().encode(data) : data;
+	const signature = await crypto.subtle.sign("HMAC", cryptoKey, input);
+	return [...new Uint8Array(signature)].map(byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export async function verifyHmacSignature(key: string, data: string | Uint8Array, supplied: string, encoding: "base64url" | "hex" = "base64url"): Promise<boolean> {
+	if (typeof supplied !== "string" || !supplied) return false;
+	try {
+		const expected = encoding === "hex"
+			? new TextEncoder().encode(await hmacSha256Hex(key, data))
+			: new TextEncoder().encode(await hmacSha256Base64Url(key, data));
+		const actual = new TextEncoder().encode(supplied);
+		return constantTimeEqual(expected, actual);
+	} catch {
+		return false;
+	}
+}
+
+export async function encryptSecret(plaintext: string, keyValue: unknown): Promise<string> {
+	const raw = decodeKeyBytes(keyValue);
+	if (!raw) throw new Error("A valid 32-byte credential encryption key is required");
+	const iv = crypto.getRandomValues(new Uint8Array(12));
+	const key = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt"]);
+	const ciphertext = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(plaintext));
+	return `v1.${toBase64Url(iv)}.${toBase64Url(new Uint8Array(ciphertext))}`;
+}
+
+export async function decryptSecret(encoded: string, keyValue: unknown): Promise<string> {
+	const raw = decodeKeyBytes(keyValue);
+	if (!raw) throw new Error("A valid 32-byte credential encryption key is required");
+	const parts = encoded.split(".");
+	if (parts.length !== 3 || parts[0] !== "v1") throw new Error("Unsupported encrypted secret format");
+	const iv = fromBase64Url(parts[1]);
+	const ciphertext = fromBase64Url(parts[2]);
+	if (iv.length !== 12 || ciphertext.length < 17) throw new Error("Invalid encrypted secret");
+	const key = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["decrypt"]);
+	const plaintext = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, ciphertext);
+	return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(plaintext);
 }
 
 export async function hashPassword(password: string): Promise<string> {
@@ -82,10 +163,57 @@ export function validPassword(value: unknown): value is string {
 		!value.includes("\0");
 }
 
-export function can(role: Role, permission: "org:read" | "org:manage" | "members:read" | "members:manage" | "assess:create" | "assess:read" | "audit:read" | "chat:use"): boolean {
+/**
+ * Returns a canonical http(s) origin, or null when the value is missing, malformed,
+ * contains credentials/paths/query/fragments, or uses plain HTTP outside loopback.
+ */
+export function configuredAppOrigin(value: unknown): string | null {
+	if (typeof value !== "string") return null;
+	const trimmed = value.trim();
+	if (!trimmed || trimmed.length > 2048) return null;
+	try {
+		const url = new URL(trimmed);
+		if (url.username || url.password || url.search || url.hash) return null;
+		if (url.pathname !== "/") return null;
+		if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+		if (url.protocol === "http:") {
+			const loopback = url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "[::1]";
+			if (!loopback) return null;
+		}
+		return url.origin;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Resolves the trusted base origin for emailed links. APP_ORIGIN is required.
+ * If PUBLIC_APP_URL is set it must be valid and must match APP_ORIGIN.
+ */
+export function trustedEmailBaseUrl(env: Pick<Env, "APP_ORIGIN" | "PUBLIC_APP_URL">): string | null {
+	const appOrigin = configuredAppOrigin(env.APP_ORIGIN);
+	if (!appOrigin) return null;
+	if (env.PUBLIC_APP_URL === undefined || env.PUBLIC_APP_URL === "") return appOrigin;
+	const publicOrigin = configuredAppOrigin(env.PUBLIC_APP_URL);
+	if (!publicOrigin || publicOrigin !== appOrigin) return null;
+	return publicOrigin;
+}
+
+export type Permission =
+	| "org:read"
+	| "org:manage"
+	| "members:read"
+	| "members:manage"
+	| "assess:create"
+	| "assess:read"
+	| "assess:manage"
+	| "audit:read"
+	| "chat:use";
+
+export function can(role: Role, permission: Permission): boolean {
 	const permissions: Record<Role, readonly string[]> = {
-		owner: ["org:read", "org:manage", "members:read", "members:manage", "assess:create", "assess:read", "audit:read", "chat:use"],
-		admin: ["org:read", "org:manage", "members:read", "members:manage", "assess:create", "assess:read", "audit:read", "chat:use"],
+		owner: ["org:read", "org:manage", "members:read", "members:manage", "assess:create", "assess:read", "assess:manage", "audit:read", "chat:use"],
+		admin: ["org:read", "org:manage", "members:read", "members:manage", "assess:create", "assess:read", "assess:manage", "audit:read", "chat:use"],
 		analyst: ["org:read", "assess:create", "assess:read", "chat:use"],
 		viewer: ["org:read", "assess:read"]
 	};

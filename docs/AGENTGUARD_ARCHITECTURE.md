@@ -39,7 +39,7 @@ Roles:
 
 Every organization-owned record must include an organization identifier. The server must verify membership and permissions on every protected request. Access is denied by default.
 
-The current implementation uses salted Web Crypto PBKDF2 password hashes, SHA-256 digests of random session/reset/invitation tokens, Secure HttpOnly SameSite cookies, in-memory CSRF nonces, exact Origin validation, and persistent D1 throttles. It does not currently provide SSO or MFA. This implementation is not an external security certification.
+The current implementation uses salted Web Crypto PBKDF2 password hashes, SHA-256 digests of random session/reset/invitation tokens, Secure HttpOnly SameSite cookies, in-memory CSRF nonces, exact Origin validation, persistent D1 throttles, TOTP MFA with recovery codes and step-up authentication, and OIDC SSO with PKCE, state, nonce, and JWKS validation. This implementation is not an external security certification.
 
 ## 5. Core Data Model
 - `users`: identity, display name, password hash, and creation time.
@@ -111,4 +111,4 @@ Phase 5: dashboard and customer workflows.
 Phase 6: carefully reviewed integrations and authorized testing capabilities.
 
 ## 12. Implementation Status
-The current implementation includes the authentication, organization membership, role checks, D1 schema, deterministic assessments, reports, audit logging, secure chat boundaries, and browser workflows described in [PLATFORM_SETUP.md](PLATFORM_SETUP.md). Automated tests cover selected security boundaries but do not replace full integration testing, external review, production readiness work, or the documented deferred features.
+The current implementation includes authentication, organization membership, role checks, D1 schema (migrations 0001 through 0004), deterministic assessments with retention and export controls, account export/deletion, atomic organization ownership transfer/deletion, invitation listing/revocation, append-only audit logging with export and HMAC-signed immutable audit archives, persistent per-user/per-organization chat history with scheduled retention cleanup, account security with TOTP MFA/recovery codes/step-up/session controls, OIDC SSO with PKCE/state/nonce/JWKS validation, scoped API keys, SCIM 2.0 provisioning, durable security-event outbox with retries/dead-letter handling, SSRF-protected SIEM webhook delivery, optional AI Gateway fallback, scheduled cleanup, enterprise data governance and member lifecycle controls, local/test HMAC-signed backup and restore automation, stricter offline staging readiness checks, and the dashboard described in [PLATFORM_SETUP.md](PLATFORM_SETUP.md). Tests use a local SQLite adapter and a local Chromium browser harness; they do not replace staging tests against Cloudflare D1, live Workers AI, OIDC providers, SIEM receivers, email delivery, external review, production backup/restore testing, or deferred capabilities such as SAML, SCIM Groups, and billing.

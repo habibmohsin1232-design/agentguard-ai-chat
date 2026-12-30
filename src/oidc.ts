@@ -1,0 +1,220 @@
+import { isRecord, type JsonRecord } from "./http";
+import { constantTimeEqual, randomToken, sha256, toBase64Url } from "./security";
+
+export interface OidcDiscovery {
+	issuer: string;
+	authorization_endpoint: string;
+	token_endpoint: string;
+	jwks_uri: string;
+}
+
+export interface PkcePair {
+	verifier: string;
+	challenge: string;
+}
+
+export interface OidcClaims {
+	iss: string;
+	sub: string;
+	aud: string | string[];
+	exp: number;
+	iat: number;
+	nonce?: string;
+	email?: string;
+	email_verified?: boolean | string;
+	name?: string;
+	preferred_username?: string;
+}
+
+const OIDC_TIMEOUT_MS = 8000;
+const OIDC_MAX_BYTES = 512 * 1024;
+
+function validHttpsUrl(value: unknown, allowQuery = false): string | null {
+	if (typeof value !== "string") return null;
+	const trimmed = value.trim();
+	if (!trimmed || trimmed.length > 2048) return null;
+	try {
+		const url = new URL(trimmed);
+		if (url.protocol !== "https:" || url.username || url.password || url.hash) return null;
+		if (!allowQuery && url.search) return null;
+		if (url.hostname === "localhost" || url.hostname.endsWith(".local") || url.hostname.endsWith(".internal")) return null;
+		return url.toString();
+	} catch {
+		return null;
+	}
+}
+
+export function configuredIssuer(value: unknown): string | null {
+	const url = validHttpsUrl(value);
+	if (!url) return null;
+	const parsed = new URL(url);
+	const issuer = `${parsed.origin}${parsed.pathname.replace(/\/+$/g, "")}`;
+	return issuer.length <= 2048 ? issuer : null;
+}
+
+async function fetchJsonLimited(url: string, init?: RequestInit): Promise<{ ok: boolean; status: number; body: JsonRecord | null }> {
+	const controller = new AbortController();
+	const timeout = setTimeout(() => controller.abort(), OIDC_TIMEOUT_MS);
+	try {
+		const response = await fetch(url, {
+			...init,
+			redirect: "error",
+			signal: controller.signal,
+			headers: { Accept: "application/json", ...(init?.headers ?? {}) }
+		});
+		const text = await response.text();
+		if (text.length > OIDC_MAX_BYTES) return { ok: false, status: 502, body: null };
+		let parsed: unknown = null;
+		try { parsed = JSON.parse(text); } catch { parsed = null; }
+		return { ok: response.ok, status: response.status, body: isRecord(parsed) ? parsed : null };
+	} catch {
+		return { ok: false, status: 0, body: null };
+	} finally {
+		clearTimeout(timeout);
+	}
+}
+
+export async function discoverOidc(issuerValue: string): Promise<OidcDiscovery | null> {
+	const issuer = configuredIssuer(issuerValue);
+	if (!issuer) return null;
+	const result = await fetchJsonLimited(`${issuer}/.well-known/openid-configuration`);
+	if (!result.ok || !result.body) return null;
+	const document = result.body;
+	if (configuredIssuer(document.issuer) !== issuer) return null;
+	const authorizationEndpoint = validHttpsUrl(document.authorization_endpoint, true);
+	const tokenEndpoint = validHttpsUrl(document.token_endpoint);
+	const jwksUri = validHttpsUrl(document.jwks_uri);
+	if (!authorizationEndpoint || !tokenEndpoint || !jwksUri) return null;
+	return {
+		issuer,
+		authorization_endpoint: new URL(authorizationEndpoint).toString(),
+		token_endpoint: tokenEndpoint,
+		jwks_uri: jwksUri
+	};
+}
+
+export async function createPkcePair(): Promise<PkcePair> {
+	const verifier = randomToken(48);
+	const challenge = toBase64Url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))));
+	return { verifier, challenge };
+}
+
+export async function exchangeOidcCode(
+	discovery: OidcDiscovery,
+	options: { code: string; verifier: string; redirectUri: string; clientId: string; clientSecret: string }
+): Promise<string | null> {
+	const body = new URLSearchParams({
+		grant_type: "authorization_code",
+		code: options.code,
+		redirect_uri: options.redirectUri,
+		code_verifier: options.verifier
+	});
+	let basic: string;
+	try {
+		basic = btoa(`${options.clientId}:${options.clientSecret}`);
+	} catch {
+		return null;
+	}
+	const result = await fetchJsonLimited(discovery.token_endpoint, {
+		method: "POST",
+		headers: {
+			Authorization: `Basic ${basic}`,
+			"Content-Type": "application/x-www-form-urlencoded"
+		},
+		body: body.toString()
+	});
+	if (!result.ok || !result.body || typeof result.body.id_token !== "string") return null;
+	return result.body.id_token;
+}
+
+function decodeJsonSegment(segment: string): JsonRecord | null {
+	try {
+		const bytes = Uint8Array.from(atob(segment.replaceAll("-", "+").replaceAll("_", "/") + "=".repeat((4 - (segment.length % 4)) % 4)), char => char.charCodeAt(0));
+		const parsed: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes));
+		return isRecord(parsed) ? parsed : null;
+	} catch {
+		return null;
+	}
+}
+
+function decodeBytesSegment(segment: string): Uint8Array | null {
+	try {
+		return Uint8Array.from(atob(segment.replaceAll("-", "+").replaceAll("_", "/") + "=".repeat((4 - (segment.length % 4)) % 4)), char => char.charCodeAt(0));
+	} catch {
+		return null;
+	}
+}
+
+export async function fetchJwks(jwksUri: string): Promise<JsonRecord[] | null> {
+	const url = validHttpsUrl(jwksUri);
+	if (!url) return null;
+	const result = await fetchJsonLimited(url);
+	if (!result.ok || !result.body || !Array.isArray(result.body.keys) || result.body.keys.length > 100) return null;
+	const keys = result.body.keys.filter(isRecord);
+	return keys.length === result.body.keys.length ? keys : null;
+}
+
+export async function verifyIdToken(
+	idToken: string,
+	jwks: JsonRecord[],
+	expected: { issuer: string; clientId: string; nonce: string; now?: number }
+): Promise<OidcClaims | null> {
+	const parts = idToken.split(".");
+	if (parts.length !== 3) return null;
+	const header = decodeJsonSegment(parts[0]);
+	const claims = decodeJsonSegment(parts[2]);
+	const signature = decodeBytesSegment(parts[1]);
+	if (!header || !claims || !signature) return null;
+	const alg = header.alg;
+	if (alg !== "RS256" && alg !== "RS384" && alg !== "RS512" && alg !== "ES256") return null;
+	const kid = typeof header.kid === "string" ? header.kid : null;
+	const candidateKeys = jwks.filter(key => {
+		if (kid && key.kid !== kid) return false;
+		if (alg.startsWith("RS") && key.kty !== "RSA") return false;
+		if (alg === "ES256" && (key.kty !== "EC" || key.crv !== "P-256")) return false;
+		if (key.use !== undefined && key.use !== "sig") return false;
+		if (key.alg !== undefined && key.alg !== alg) return false;
+		return true;
+	});
+	if (candidateKeys.length !== 1) return null;
+	let verified = false;
+	for (const jwk of candidateKeys) {
+		try {
+			const hash = alg === "RS384" ? "SHA-384" : alg === "RS512" ? "SHA-512" : "SHA-256";
+			const algorithm = alg.startsWith("RS")
+				? { name: "RSASSA-PKCS1-v1_5", hash }
+				: { name: "ECDSA", hash };
+			const key = await crypto.subtle.importKey("jwk", jwk as unknown as JsonWebKey, algorithm, false, ["verify"]);
+			verified = await crypto.subtle.verify(algorithm, key, signature, new TextEncoder().encode(`${parts[0]}.${parts[1]}`));
+			if (verified) break;
+		} catch {
+			verified = false;
+		}
+	}
+	if (!verified) return null;
+	const now = expected.now ?? Math.floor(Date.now() / 1000);
+	if (configuredIssuer(claims.iss) !== configuredIssuer(expected.issuer)) return null;
+	const audience = Array.isArray(claims.aud) ? claims.aud.filter((item): item is string => typeof item === "string") : typeof claims.aud === "string" ? [claims.aud] : [];
+	if (!audience.includes(expected.clientId)) return null;
+	if (typeof claims.exp !== "number" || !Number.isFinite(claims.exp) || claims.exp <= now) return null;
+	if (typeof claims.iat !== "number" || !Number.isFinite(claims.iat) || claims.iat > now + 300) return null;
+	if (typeof claims.nbf === "number" && claims.nbf > now + 60) return null;
+	if (typeof claims.nonce !== "string" || !expected.nonce || !constantTimeEqual(new TextEncoder().encode(claims.nonce), new TextEncoder().encode(expected.nonce))) return null;
+	if (typeof claims.sub !== "string" || !claims.sub.trim() || claims.sub.length > 255) return null;
+	return {
+		iss: String(claims.iss),
+		sub: claims.sub,
+		aud: claims.aud as string | string[],
+		exp: claims.exp,
+		iat: claims.iat,
+		nonce: claims.nonce,
+		email: typeof claims.email === "string" ? claims.email : undefined,
+		email_verified: claims.email_verified as boolean | string | undefined,
+		name: typeof claims.name === "string" ? claims.name : undefined,
+		preferred_username: typeof claims.preferred_username === "string" ? claims.preferred_username : undefined
+	};
+}
+
+export async function stateHash(state: string): Promise<string> {
+	return sha256(state);
+}

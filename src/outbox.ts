@@ -1,0 +1,95 @@
+import type { Env } from "./types";
+import { nowSeconds } from "./http";
+import { buildSiemEvent, deliverSiemWebhook, eventSubscribed, type SiemConfigRow } from "./siem";
+
+export interface OutboxRow {
+	id: string;
+	organization_id: string | null;
+	actor_user_id: string | null;
+	event_type: string;
+	created_at: number;
+	available_at: number;
+	attempts: number;
+	max_attempts: number;
+	status: "pending" | "delivered" | "dead_letter" | "skipped";
+	last_error: string | null;
+	locked_until: number | null;
+	delivered_at: number | null;
+	delivery_note: string | null;
+}
+
+export function shouldQueueSecurityEvent(eventType: string): boolean {
+	return /^(auth|organization|member|account|api_key|sso|scim|mfa|audit|security|siem|outbox)\./.test(eventType);
+}
+
+export async function processSecurityOutbox(
+	env: Env,
+	options: { limit?: number; now?: number } = {}
+): Promise<{ processed: number; delivered: number; skipped: number; retried: number; deadLettered: number }> {
+	const now = options.now ?? nowSeconds();
+	const limit = Math.min(Math.max(options.limit ?? 20, 1), 100);
+	const summary = { processed: 0, delivered: 0, skipped: 0, retried: 0, deadLettered: 0 };
+	const rows = await env.DB.prepare(
+		"SELECT id, organization_id, actor_user_id, event_type, created_at, available_at, attempts, max_attempts, status, last_error, locked_until, delivered_at, delivery_note " +
+		"FROM security_event_outbox WHERE status = 'pending' AND available_at <= ? AND (locked_until IS NULL OR locked_until <= ?) ORDER BY created_at ASC LIMIT ?"
+	).bind(now, now, limit).all<OutboxRow>();
+	for (const row of rows.results) {
+		const claim = await env.DB.prepare(
+			"UPDATE security_event_outbox SET attempts = attempts + 1, locked_until = ? WHERE id = ? AND status = 'pending' AND available_at <= ? AND (locked_until IS NULL OR locked_until <= ?)"
+		).bind(now + 60, row.id, now, now).run();
+		if ((claim.meta.changes ?? 0) !== 1) continue;
+		summary.processed++;
+		const attempts = row.attempts + 1;
+		const siem = row.organization_id
+			? await env.DB.prepare(
+				"SELECT organization_id, url, signing_secret_encrypted, enabled, subscribed_events_json, created_by, created_at, updated_at, last_delivery_at, last_status " +
+				"FROM organization_siem_webhooks WHERE organization_id = ?"
+			).bind(row.organization_id).first<SiemConfigRow>()
+			: null;
+		if (!siem || !siem.enabled) {
+			await env.DB.prepare(
+				"UPDATE security_event_outbox SET status = 'skipped', delivery_note = ?, locked_until = NULL, last_error = NULL WHERE id = ?"
+			).bind("siem_not_configured", row.id).run();
+			summary.skipped++;
+			continue;
+		}
+		if (!eventSubscribed(siem.subscribed_events_json, row.event_type)) {
+			await env.DB.prepare(
+				"UPDATE security_event_outbox SET status = 'skipped', delivery_note = ?, locked_until = NULL, last_error = NULL WHERE id = ?"
+			).bind("event_not_subscribed", row.id).run();
+			summary.skipped++;
+			continue;
+		}
+		const delivery = await deliverSiemWebhook(env, siem, buildSiemEvent(row));
+		if (delivery.ok) {
+			await env.DB.batch([
+				env.DB.prepare(
+					"UPDATE security_event_outbox SET status = 'delivered', delivered_at = ?, delivery_note = ?, locked_until = NULL, last_error = NULL WHERE id = ?"
+				).bind(now, `http_${delivery.status ?? 200}`, row.id),
+				env.DB.prepare(
+					"UPDATE organization_siem_webhooks SET last_delivery_at = ?, last_status = ? WHERE organization_id = ?"
+				).bind(now, `delivered_${delivery.status ?? 200}`, row.organization_id)
+			]);
+			summary.delivered++;
+			continue;
+		}
+		if (attempts >= row.max_attempts) {
+			await env.DB.batch([
+				env.DB.prepare(
+					"UPDATE security_event_outbox SET status = 'dead_letter', last_error = ?, delivery_note = ?, locked_until = NULL WHERE id = ?"
+				).bind(delivery.errorCode ?? "delivery_failed", `attempts_${attempts}`, row.id),
+				env.DB.prepare(
+					"UPDATE organization_siem_webhooks SET last_status = ? WHERE organization_id = ?"
+				).bind(`dead_letter:${delivery.errorCode ?? "delivery_failed"}`, row.organization_id)
+			]);
+			summary.deadLettered++;
+		} else {
+			const delay = Math.min(3600, 30 * 2 ** (attempts - 1));
+			await env.DB.prepare(
+				"UPDATE security_event_outbox SET available_at = ?, last_error = ?, delivery_note = ?, locked_until = NULL WHERE id = ?"
+			).bind(now + delay, delivery.errorCode ?? "delivery_failed", `retry_${attempts}`, row.id).run();
+			summary.retried++;
+		}
+	}
+	return summary;
+}

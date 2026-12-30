@@ -1,5 +1,5 @@
 const byId = id => document.getElementById(id);
-const state = { user: null, csrf: "", organizationId: null, role: null, mode: "login", historyPage: 1, chatMessages: [], resetToken: null, invitationToken: null };
+const state = { user: null, csrf: "", organizationId: null, role: null, mode: "login", historyPage: 1, chatMessages: [], conversationId: null, resetToken: null, invitationToken: null };
 const historyLimit = 20;
 
 function node(tag, className = "", text = "") {
@@ -11,8 +11,21 @@ function node(tag, className = "", text = "") {
 
 function setNotice(id, text, kind = "") {
 	const element = byId(id);
+	if (!element) return;
 	element.textContent = text;
 	element.className = `notice${kind ? ` ${kind}` : ""}`;
+}
+
+function downloadJson(filename, data) {
+	const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+	const objectUrl = URL.createObjectURL(blob);
+	const link = document.createElement("a");
+	link.href = objectUrl;
+	link.download = filename;
+	document.body.append(link);
+	link.click();
+	link.remove();
+	setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
 }
 
 async function api(path, method = "GET", data, allowUnauthorized = false) {
@@ -39,6 +52,11 @@ function showAuth() {
 	state.user = null;
 	state.csrf = "";
 	state.organizationId = null;
+	state.role = null;
+	state.conversationId = null;
+	state.chatMessages = [];
+	const log = byId("chat-messages");
+	if (log) log.replaceChildren();
 	byId("app-view").hidden = true;
 	byId("auth-view").hidden = false;
 	byId("header-actions").hidden = true;
@@ -66,7 +84,7 @@ function setAuthMode(mode) {
 }
 
 function showCard(cardId) {
-	for (const id of ["auth-card", "forgot-card", "reset-card"]) byId(id).hidden = id !== cardId;
+	for (const id of ["auth-card", "forgot-card", "reset-card", "mfa-login-card"]) byId(id).hidden = id !== cardId;
 }
 
 async function loadOrganizations() {
@@ -80,6 +98,9 @@ async function loadOrganizations() {
 	}
 	if (!data.organizations.length) {
 		state.organizationId = null;
+		state.role = null;
+		byId("transfer-form").hidden = true;
+		byId("organization-delete-form").hidden = true;
 		setNotice("workspace-message", "Create an organization to get started.");
 		return;
 	}
@@ -93,17 +114,23 @@ async function loadOrganizationData() {
 	if (!state.organizationId) return;
 	byId("organization-select").value = state.organizationId;
 	const canManage = state.role === "owner" || state.role === "admin";
+	const isOwner = state.role === "owner";
 	byId("invite-form").hidden = !canManage;
 	byId("invite-form").elements.role.querySelector('option[value="admin"]').disabled = state.role === "admin";
 	byId("members-section").hidden = !canManage;
 	byId("organization-settings-form").hidden = !canManage;
-	byId("audit-refresh").hidden = !["owner", "admin"].includes(state.role);
-	byId("audit-section").hidden = !["owner", "admin"].includes(state.role);
+	byId("audit-refresh").hidden = !canManage;
+	byId("audit-export-button").hidden = !canManage;
+	byId("audit-section").hidden = !canManage;
+	for (const id of ["enterprise-section", "api-keys-section", "sso-section", "scim-section", "siem-section"]) byId(id).hidden = !canManage;
 	byId("assessment-section").hidden = state.role === "viewer";
 	byId("chat-section").hidden = state.role === "viewer";
+	byId("transfer-form").hidden = !isOwner;
+	byId("organization-delete-form").hidden = !isOwner;
 	byId("audit-list").replaceChildren();
 	const loads = [loadHistory(), loadOrganizationSettings()];
-	if (canManage) loads.push(loadMembers(), loadAudit());
+	if (canManage) loads.push(loadMembers(), loadInvitations(), loadAudit(), loadAuditArchives(), loadEnterpriseStatus(), loadApiKeys(), loadSso(), loadScimTokens(), loadSiem(), loadOutbox());
+	if (state.role !== "viewer") loads.push(loadChatHistory());
 	await Promise.allSettled(loads);
 }
 
@@ -112,6 +139,8 @@ async function loadOrganizationSettings() {
 	try {
 		const organization = await api(`/api/orgs/${encodeURIComponent(state.organizationId)}`);
 		byId("organization-settings-form").elements.name.value = organization.name;
+		byId("organization-settings-form").elements.assessmentRetentionDays.value = organization.assessment_retention_days;
+		byId("organization-settings-form").elements.chatRetentionDays.value = organization.chat_retention_days ?? "";
 	} catch (error) {
 		setNotice("workspace-message", error.message, "error");
 	}
@@ -131,10 +160,27 @@ async function loadHistory() {
 			const card = node("article", "item");
 			const title = node("h3", "", `${assessment.outcome.replaceAll("_", " ")} · ${assessment.severity}`);
 			const date = node("p", "muted", new Date(assessment.created_at * 1000).toLocaleString());
+			const actions = node("div", "row");
 			const open = node("button", "secondary", "View findings");
 			open.type = "button";
 			open.addEventListener("click", () => showAssessment(assessment.id));
-			card.append(title, date, open);
+			actions.append(open);
+			if (["owner", "admin"].includes(state.role)) {
+				const remove = node("button", "danger", "Delete");
+				remove.type = "button";
+				remove.addEventListener("click", async () => {
+					if (!window.confirm("Delete this assessment permanently?")) return;
+					try {
+						await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/assessments/${encodeURIComponent(assessment.id)}`, "DELETE", { confirm: true });
+						setNotice("assessment-message", "Assessment deleted.", "success");
+						await loadHistory();
+					} catch (error) {
+						setNotice("assessment-message", error.message, "error");
+					}
+				});
+				actions.append(remove);
+			}
+			card.append(title, date, actions);
 			target.append(card);
 		}
 		byId("history-page").textContent = `Page ${result.page} · ${result.total} total`;
@@ -150,6 +196,24 @@ async function loadMembers() {
 	target.replaceChildren();
 	try {
 		const result = await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/members`);
+		const transferSelect = byId("transfer-owner");
+		const previousSelection = transferSelect.value;
+		transferSelect.replaceChildren();
+		const eligible = result.members.filter(member => member.role !== "owner");
+		for (const member of eligible) {
+			const option = node("option", "", `${member.email} (${member.role})`);
+			option.value = member.user_id;
+			transferSelect.append(option);
+		}
+		if (!eligible.length) {
+			const option = node("option", "", "No eligible members");
+			option.value = "";
+			option.disabled = true;
+			option.selected = true;
+			transferSelect.append(option);
+		} else if (eligible.some(member => member.user_id === previousSelection)) {
+			transferSelect.value = previousSelection;
+		}
 		for (const member of result.members) {
 			const card = node("article", "item");
 			const identity = node("h3", "", member.email);
@@ -178,8 +242,9 @@ async function loadMembers() {
 				const remove = node("button", "danger", "Remove");
 				remove.type = "button";
 				remove.addEventListener("click", async () => {
+					if (!window.confirm(`Remove ${member.email} from this organization?`)) return;
 					try {
-						await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/members/${encodeURIComponent(member.user_id)}`, "DELETE", {});
+						await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/members/${encodeURIComponent(member.user_id)}`, "DELETE", { confirm: true });
 						setNotice("member-message", "Member removed.", "success");
 						await loadMembers();
 					} catch (error) {
@@ -197,6 +262,75 @@ async function loadMembers() {
 	}
 }
 
+async function loadInvitations() {
+	if (!["owner", "admin"].includes(state.role)) return;
+	const target = byId("invitation-list");
+	target.replaceChildren(node("p", "muted", "Loading pending invitations…"));
+	try {
+		const result = await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/invitations`);
+		target.replaceChildren();
+		if (!result.invitations.length) target.append(node("p", "muted", "No pending invitations."));
+		for (const invitation of result.invitations) {
+			const card = node("article", "item");
+			card.append(
+				node("h3", "", invitation.email),
+				node("p", "muted", `${invitation.role} · expires ${new Date(invitation.expires_at * 1000).toLocaleString()}`)
+			);
+			const revoke = node("button", "danger", "Revoke");
+			revoke.type = "button";
+			revoke.addEventListener("click", async () => {
+				if (!window.confirm(`Revoke the invitation for ${invitation.email}?`)) return;
+				try {
+					await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/invitations/${encodeURIComponent(invitation.id)}`, "DELETE", { confirm: true });
+					setNotice("member-message", "Invitation revoked.", "success");
+					await loadInvitations();
+				} catch (error) {
+					setNotice("member-message", error.message, "error");
+				}
+			});
+			card.append(revoke);
+			target.append(card);
+		}
+	} catch (error) {
+		target.replaceChildren(node("p", "notice error", error.message));
+	}
+}
+
+async function loadAuditArchives() {
+	if (!["owner", "admin"].includes(state.role)) return;
+	const target = byId("audit-archive-list");
+	try {
+		const result = await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/audit-logs/archives`);
+		target.replaceChildren();
+		if (!result.archives.length) target.append(node("p", "muted", "No sealed audit archives yet."));
+		for (const archive of result.archives) {
+			const card = node("article", "item");
+			card.append(
+				node("h3", "", `${archive.event_count} events archived`),
+				node("p", "muted", `Window ${new Date(archive.period_start * 1000).toLocaleString()} to ${new Date(archive.period_end * 1000).toLocaleString()}`),
+				node("p", "muted", `Digest ${archive.digest_sha256}`)
+			);
+			const open = node("button", "secondary", "Download archive");
+			open.type = "button";
+			open.addEventListener("click", () => downloadAuditArchive(archive.id));
+			card.append(open);
+			target.append(card);
+		}
+	} catch (error) {
+		target.replaceChildren(node("p", "notice error", error.message));
+	}
+}
+
+async function downloadAuditArchive(id) {
+	try {
+		const archive = await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/audit-logs/archives/${encodeURIComponent(id)}`);
+		downloadJson(`AgentGuard-audit-archive-${id}.json`, archive);
+		setNotice("audit-message", "Sealed audit archive downloaded and verified.", "success");
+	} catch (error) {
+		setNotice("audit-message", error.message, "error");
+	}
+}
+
 async function loadAudit() {
 	const target = byId("audit-list");
 	if (!["owner", "admin"].includes(state.role)) {
@@ -210,8 +344,9 @@ async function loadAudit() {
 		for (const entry of result.entries) {
 			const card = node("article", "item");
 			card.append(node("h3", "", entry.event_type), node("p", "muted", new Date(entry.created_at * 1000).toLocaleString()));
-			const metadata = node("pre", "muted", JSON.stringify(JSON.parse(entry.metadata_json), null, 2));
-			card.append(metadata);
+			let metadata = entry.metadata_json;
+			try { metadata = JSON.stringify(JSON.parse(entry.metadata_json), null, 2); } catch { /* keep raw metadata */ }
+			card.append(node("pre", "muted", metadata));
 			target.append(card);
 		}
 	} catch (error) {
@@ -272,15 +407,40 @@ async function downloadReport() {
 	if (!id) return;
 	try {
 		const report = await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/assessments/${encodeURIComponent(id)}?format=json`);
-		const blob = new Blob([JSON.stringify(report, null, 2)], { type: "application/json" });
-		const objectUrl = URL.createObjectURL(blob);
-		const link = document.createElement("a");
-		link.href = objectUrl;
-		link.download = `AgentGuard-report-${id}.json`;
-		link.click();
-		setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+		downloadJson(`AgentGuard-report-${id}.json`, report);
+		setNotice("assessment-message", "Assessment report exported.", "success");
 	} catch (error) {
 		setNotice("assessment-message", error.message, "error");
+	}
+}
+
+async function downloadAssessmentExport() {
+	try {
+		const report = await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/assessments/export`);
+		downloadJson(`AgentGuard-assessments-${state.organizationId}.json`, report);
+		setNotice("assessment-message", `Exported ${report.count} assessments.`, "success");
+	} catch (error) {
+		setNotice("assessment-message", error.message, "error");
+	}
+}
+
+async function downloadAuditExport() {
+	try {
+		const report = await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/audit-logs/export`);
+		downloadJson(`AgentGuard-audit-${state.organizationId}.json`, report);
+		setNotice("workspace-message", `Exported ${report.count} audit entries.`, "success");
+	} catch (error) {
+		setNotice("workspace-message", error.message, "error");
+	}
+}
+
+async function exportAccount() {
+	try {
+		const data = await api("/api/account/export");
+		downloadJson("AgentGuard-account-export.json", data);
+		setNotice("account-message", "Account data exported.", "success");
+	} catch (error) {
+		setNotice("account-message", error.message, "error");
 	}
 }
 
@@ -289,10 +449,11 @@ async function invite(event) {
 	const form = event.currentTarget;
 	const values = new FormData(form);
 	try {
-		await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/invitations`, "POST", { email: values.get("email"), role: values.get("role") });
+		const result = await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/invitations`, "POST", { email: values.get("email"), role: values.get("role") });
 		form.reset();
-		setNotice("member-message", "Invitation sent by email.", "success");
+		setNotice("member-message", result.message || "If the address can be invited, an invitation will be sent.", "success");
 		await loadMembers();
+		await loadInvitations();
 	} catch (error) {
 		setNotice("member-message", error.message, "error");
 	}
@@ -310,6 +471,67 @@ function readStreamContent(value) {
 	return typeof content === "string" ? content : "";
 }
 
+function resetChat() {
+	state.conversationId = null;
+	state.chatMessages = [];
+	const log = byId("chat-messages");
+	if (!log) return;
+	log.replaceChildren();
+	log.append(node("div", "message assistant", "Hello. Ask me about defensive AI-agent security practices."));
+}
+
+async function openConversation(id) {
+	try {
+		const data = await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/chat/conversations/${encodeURIComponent(id)}`);
+		state.conversationId = data.conversation.id;
+		state.chatMessages = data.messages.map(message => ({ role: message.role, content: message.content }));
+		const log = byId("chat-messages");
+		log.replaceChildren();
+		for (const message of state.chatMessages) appendChatMessage(message.role, message.content);
+		setNotice("chat-status", `Loaded saved conversation. History expires after ${data.retentionDays} days.`);
+	} catch (error) {
+		setNotice("chat-status", error.message, "error");
+	}
+}
+
+async function loadChatHistory() {
+	if (state.role === "viewer") return;
+	const target = byId("chat-history");
+	target.replaceChildren(node("p", "muted", "Loading saved conversations…"));
+	try {
+		const result = await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/chat/conversations`);
+		target.replaceChildren();
+		if (!result.conversations.length) {
+			target.append(node("p", "muted", `No saved conversations. History is deleted after ${result.retentionDays} days.`));
+			return;
+		}
+		for (const conversation of result.conversations) {
+			const card = node("article", "item");
+			const open = node("button", "secondary", conversation.title);
+			open.type = "button";
+			open.addEventListener("click", () => openConversation(conversation.id));
+			const metadata = node("p", "muted", `${new Date(conversation.updated_at * 1000).toLocaleString()} · ${conversation.message_count} messages`);
+			const remove = node("button", "danger", "Delete");
+			remove.type = "button";
+			remove.addEventListener("click", async () => {
+				if (!window.confirm("Delete this saved conversation?")) return;
+				try {
+					await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/chat/conversations/${encodeURIComponent(conversation.id)}`, "DELETE", { confirm: true });
+					if (state.conversationId === conversation.id) resetChat();
+					setNotice("chat-status", "Saved conversation deleted.", "success");
+					await loadChatHistory();
+				} catch (error) {
+					setNotice("chat-status", error.message, "error");
+				}
+			});
+			card.append(open, metadata, remove);
+			target.append(card);
+		}
+	} catch (error) {
+		target.replaceChildren(node("p", "notice error", error.message));
+	}
+}
+
 async function sendChat(event) {
 	event.preventDefault();
 	const input = byId("user-input");
@@ -323,20 +545,24 @@ async function sendChat(event) {
 	input.value = "";
 	setNotice("chat-status", "AgentGuard is responding…");
 	let assistantText = "";
-	let assistantNode = node("div", "message assistant");
+	const assistantNode = node("div", "message assistant");
 	byId("chat-messages").append(assistantNode);
 	try {
+		const payload = { messages: state.chatMessages.slice(-30) };
+		if (state.conversationId) payload.conversationId = state.conversationId;
 		const response = await fetch(`/api/orgs/${encodeURIComponent(state.organizationId)}/chat`, {
 			method: "POST",
 			headers: { "Content-Type": "application/json", "X-CSRF-Token": state.csrf },
 			credentials: "same-origin",
-			body: JSON.stringify({ messages: state.chatMessages.slice(-30) })
+			body: JSON.stringify(payload)
 		});
 		if (!response.ok) {
 			let error = "AI service is temporarily unavailable.";
 			try { error = (await response.json()).error || error; } catch { /* safe generic error */ }
 			throw new Error(error);
 		}
+		const returnedConversation = response.headers.get("x-agentguard-conversation-id");
+		if (returnedConversation) state.conversationId = returnedConversation;
 		if (!response.body) throw new Error("AI response stream is unavailable.");
 		const reader = response.body.getReader();
 		const decoder = new TextDecoder();
@@ -367,6 +593,7 @@ async function sendChat(event) {
 		}
 		if (assistantText) state.chatMessages.push({ role: "assistant", content: assistantText });
 		setNotice("chat-status", "Defensive guidance only; verify critical findings independently.");
+		await loadChatHistory();
 	} catch (error) {
 		assistantNode.textContent = error.message || "AI service is temporarily unavailable.";
 		setNotice("chat-status", error.message || "AI service is temporarily unavailable.", "error");
@@ -392,6 +619,276 @@ async function handleInvitation() {
 	}
 }
 
+function showOneTimeSecret(targetId, title, value) {
+	const target = byId(targetId);
+	target.replaceChildren(
+		node("h3", "", title),
+		node("pre", "", value),
+		node("p", "muted", "Copy this value now. It will not be shown again.")
+	);
+	target.hidden = false;
+}
+
+async function loadSessions() {
+	const target = byId("session-list");
+	try {
+		const result = await api("/api/account/sessions");
+		target.replaceChildren();
+		for (const session of result.sessions) {
+			const card = node("article", "item");
+			card.append(
+				node("h3", "", session.current ? "Current session" : "Signed-in session"),
+				node("p", "muted", `Created ${new Date(session.created_at * 1000).toLocaleString()} · expires ${new Date(session.expires_at * 1000).toLocaleString()}`)
+			);
+			if (!session.current) {
+				const revoke = node("button", "danger", "Revoke session");
+				revoke.type = "button";
+				revoke.addEventListener("click", async () => {
+					if (!window.confirm("Revoke this session?")) return;
+					try {
+						await api(`/api/account/sessions/${encodeURIComponent(session.id)}`, "DELETE", { confirm: true });
+						setNotice("password-message", "Session revoked.", "success");
+						await loadSessions();
+					} catch (error) { setNotice("password-message", error.message, "error"); }
+				});
+				card.append(revoke);
+			}
+			target.append(card);
+		}
+		if (!result.sessions.length) target.append(node("p", "muted", "No active sessions."));
+	} catch (error) {
+		target.replaceChildren(node("p", "notice error", error.message));
+	}
+}
+
+async function loadAccountSecurity() {
+	try {
+		const mfa = await api("/api/account/mfa");
+		byId("mfa-status").textContent = `MFA is ${mfa.enabled ? "enabled" : "disabled"} · ${mfa.recoveryCodesRemaining} unused recovery codes · step-up ${mfa.stepUpValid ? "valid" : "needs verification"}`;
+		byId("mfa-setup-form").hidden = mfa.enabled;
+		byId("mfa-disable-form").hidden = !mfa.enabled;
+		byId("mfa-recovery-form").hidden = !mfa.enabled;
+		if (mfa.enabled) {
+			byId("mfa-confirm-form").hidden = true;
+			byId("mfa-setup-details").hidden = true;
+		}
+		byId("security-status").textContent = `Credential encryption key: ${mfa.encryptionConfigured ? "configured" : "not configured"} · step-up window: 15 minutes`;
+	} catch (error) {
+		setNotice("mfa-message", error.message, "error");
+	}
+	await loadSessions();
+}
+
+async function loadEnterpriseStatus() {
+	if (!state.organizationId) return;
+	try {
+		const [status, governance] = await Promise.all([
+			api(`/api/orgs/${encodeURIComponent(state.organizationId)}/security/status`),
+			api(`/api/orgs/${encodeURIComponent(state.organizationId)}/governance`)
+		]);
+		const statusTarget = byId("enterprise-status");
+		statusTarget.replaceChildren();
+		const items = [
+			["MFA (your account)", status.mfa.userEnabled ? "enabled" : "disabled"],
+			["Credential encryption key", status.encryptionConfigured ? "configured" : "not configured"],
+			["Audit archive signing", status.archiveSigningConfigured ? "configured" : "not configured"],
+			["AI provider", `${status.ai.provider}${status.ai.gatewayConfigured ? " (AI Gateway configured)" : " (Workers AI)"}`],
+			["SSO", status.sso.configured ? `${status.sso.enabled ? "enabled" : "disabled"} (${status.sso.providerName || "provider"})` : "not configured"],
+			["SCIM", `${status.scim.activeTokens} active token(s)`],
+			["API keys", `${status.apiKeys.active} active key(s)`],
+			["SIEM", status.siem.configured ? `${status.siem.enabled ? "enabled" : "disabled"} · last status: ${status.siem.lastStatus || "none"}` : "not configured"],
+			["Outbox", `${status.outbox.pending} pending · ${status.outbox.deadLetter} dead-letter · ${status.outbox.delivered} delivered · ${status.outbox.skipped} skipped`],
+			["Retention", `assessments ${status.retention.assessmentDays} days · chat ${status.retention.chatDays} days`],
+			["Scheduled maintenance", status.scheduledMaintenance ? "enabled (every 15 minutes)" : "disabled"]
+		];
+		for (const [label, value] of items) {
+			const card = node("article", "item");
+			card.append(node("h3", "", label), node("p", "muted", value));
+			statusTarget.append(card);
+		}
+		const governanceTarget = byId("governance-status");
+		const counts = governance.counts;
+		governanceTarget.replaceChildren(node("p", "muted", `Data inventory: ${counts.members} members · ${counts.pendingInvitations} pending invitations · ${counts.assessments} assessments · ${counts.chatConversations} chat conversations · ${counts.auditLogs} audit events · ${counts.auditArchives} audit archives`));
+	} catch (error) {
+		setNotice("enterprise-message", error.message, "error");
+	}
+}
+
+async function loadApiKeys() {
+	if (!state.organizationId) return;
+	const target = byId("api-key-list");
+	try {
+		const result = await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/api-keys`);
+		target.replaceChildren();
+		if (!result.apiKeys.length) target.append(node("p", "muted", "No API keys yet."));
+		for (const key of result.apiKeys) {
+			const card = node("article", "item");
+			card.append(
+				node("h3", "", `${key.name} · ${key.status}`),
+				node("p", "muted", `Prefix agk_${key.key_prefix} · scopes: ${key.scopes.join(", ")}`),
+				node("p", "muted", `Expires ${new Date(key.expires_at * 1000).toLocaleString()}${key.last_used_at ? ` · last used ${new Date(key.last_used_at * 1000).toLocaleString()}` : " · never used"}`)
+			);
+			if (key.status === "active") {
+				const actions = node("div", "row");
+				const rotate = node("button", "secondary", "Rotate");
+				rotate.type = "button";
+				rotate.addEventListener("click", async () => {
+					if (!window.confirm("Rotate this API key? The old token stops working immediately.")) return;
+					try {
+						const rotated = await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/api-keys/${encodeURIComponent(key.id)}/rotate`, "POST", { expiresInDays: 90 });
+						showOneTimeSecret("api-key-created", "Rotated API key token", rotated.token);
+						setNotice("api-key-message", "API key rotated.", "success");
+						await loadApiKeys();
+					} catch (error) { setNotice("api-key-message", error.message, "error"); }
+				});
+				const revoke = node("button", "danger", "Revoke");
+				revoke.type = "button";
+				revoke.addEventListener("click", async () => {
+					if (!window.confirm("Revoke this API key permanently?")) return;
+					try {
+						await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/api-keys/${encodeURIComponent(key.id)}`, "DELETE", { confirm: true });
+						setNotice("api-key-message", "API key revoked.", "success");
+						await loadApiKeys();
+						await loadEnterpriseStatus();
+					} catch (error) { setNotice("api-key-message", error.message, "error"); }
+				});
+				actions.append(rotate, revoke);
+				card.append(actions);
+			}
+			target.append(card);
+		}
+	} catch (error) {
+		target.replaceChildren(node("p", "notice error", error.message));
+	}
+}
+
+async function loadSso() {
+	if (!state.organizationId) return;
+	const form = byId("sso-form");
+	try {
+		const result = await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/sso`);
+		byId("sso-disable-button").hidden = !result.configured;
+		if (!result.configured) {
+			byId("sso-status").textContent = `Callback URL: ${location.origin}${result.callbackPath}`;
+			return;
+		}
+		const config = result.config;
+		form.elements.providerName.value = config.providerName || "";
+		form.elements.issuer.value = config.issuer || "";
+		form.elements.clientId.value = config.clientId || "";
+		form.elements.clientSecret.value = "";
+		form.elements.scopes.value = config.scopes || "openid profile email";
+		form.elements.defaultRole.value = config.defaultRole || "viewer";
+		form.elements.autoProvision.checked = Boolean(config.autoProvision);
+		form.elements.enabled.checked = Boolean(config.enabled);
+		byId("sso-status").textContent = `SSO ${config.enabled ? "enabled" : "disabled"} · auto-provision ${config.autoProvision ? "on" : "off"} · callback ${location.origin}${result.callbackPath}`;
+	} catch (error) {
+		setNotice("sso-message", error.message, "error");
+	}
+}
+
+async function loadScimTokens() {
+	if (!state.organizationId) return;
+	byId("scim-base-url").textContent = `${location.origin}/scim/v2/${encodeURIComponent(state.organizationId)}`;
+	const target = byId("scim-token-list");
+	try {
+		const result = await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/scim-tokens`);
+		target.replaceChildren();
+		if (!result.tokens.length) target.append(node("p", "muted", "No SCIM tokens yet."));
+		for (const token of result.tokens) {
+			const card = node("article", "item");
+			card.append(
+				node("h3", "", `${token.name} · ${token.status}`),
+				node("p", "muted", `Prefix ags_${token.token_prefix} · role ${token.role} · created ${new Date(token.created_at * 1000).toLocaleString()}${token.last_used_at ? ` · last used ${new Date(token.last_used_at * 1000).toLocaleString()}` : ""}`)
+			);
+			if (!token.revoked_at) {
+				const revoke = node("button", "danger", "Revoke");
+				revoke.type = "button";
+				revoke.addEventListener("click", async () => {
+					if (!window.confirm("Revoke this SCIM token permanently?")) return;
+					try {
+						await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/scim-tokens/${encodeURIComponent(token.id)}`, "DELETE", { confirm: true });
+						setNotice("scim-message", "SCIM token revoked.", "success");
+						await loadScimTokens();
+						await loadEnterpriseStatus();
+					} catch (error) { setNotice("scim-message", error.message, "error"); }
+				});
+				card.append(revoke);
+			}
+			target.append(card);
+		}
+	} catch (error) {
+		target.replaceChildren(node("p", "notice error", error.message));
+	}
+}
+
+async function loadSiem() {
+	if (!state.organizationId) return;
+	const form = byId("siem-form");
+	try {
+		const result = await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/siem`);
+		byId("siem-test-button").disabled = !result.configured;
+		byId("siem-remove-button").disabled = !result.configured;
+		if (!result.configured) {
+			byId("siem-status").textContent = "SIEM webhook is not configured.";
+			return;
+		}
+		const siem = result.siem;
+		form.elements.url.value = siem.url || "";
+		form.elements.secret.value = "";
+		form.elements.subscribedEvents.value = (siem.subscribedEvents || ["*"]).join(", ");
+		form.elements.enabled.checked = Boolean(siem.enabled);
+		byId("siem-status").textContent = `SIEM ${siem.enabled ? "enabled" : "disabled"} · signing secret configured · last status: ${siem.last_status || "none"}${siem.last_delivery_at ? ` · last delivery ${new Date(siem.last_delivery_at * 1000).toLocaleString()}` : ""}`;
+	} catch (error) {
+		setNotice("siem-message", error.message, "error");
+	}
+}
+
+async function loadOutbox() {
+	if (!state.organizationId) return;
+	const target = byId("outbox-list");
+	try {
+		const result = await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/security/outbox`);
+		byId("outbox-status").textContent = `Pending ${result.counts.pending || 0} · delivered ${result.counts.delivered || 0} · skipped ${result.counts.skipped || 0} · dead-letter ${result.counts.dead_letter || 0} · SIEM ${result.siemConfigured ? "configured" : "not configured"}`;
+		target.replaceChildren();
+		if (!result.events.length) target.append(node("p", "muted", "No security events in the outbox."));
+		for (const event of result.events) {
+			const card = node("article", "item");
+			card.append(
+				node("h3", "", `${event.event_type} · ${event.status}`),
+				node("p", "muted", `Created ${new Date(event.created_at * 1000).toLocaleString()} · attempts ${event.attempts}/${event.max_attempts}${event.last_error ? ` · last error: ${event.last_error}` : ""}${event.delivery_note ? ` · ${event.delivery_note}` : ""}`)
+			);
+			if (["dead_letter", "skipped"].includes(event.status)) {
+				const actions = node("div", "row");
+				const retry = node("button", "secondary", "Retry");
+				retry.type = "button";
+				retry.addEventListener("click", async () => {
+					try {
+						await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/security/outbox/${encodeURIComponent(event.id)}/retry`, "POST", { confirm: true });
+						setNotice("outbox-message", "Event queued for retry.", "success");
+						await loadOutbox();
+					} catch (error) { setNotice("outbox-message", error.message, "error"); }
+				});
+				const discard = node("button", "danger", "Discard");
+				discard.type = "button";
+				discard.addEventListener("click", async () => {
+					if (!window.confirm("Discard this outbox event?")) return;
+					try {
+						await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/security/outbox/${encodeURIComponent(event.id)}`, "DELETE", { confirm: true });
+						setNotice("outbox-message", "Event discarded.", "success");
+						await loadOutbox();
+					} catch (error) { setNotice("outbox-message", error.message, "error"); }
+				});
+				actions.append(retry, discard);
+				card.append(actions);
+			}
+			target.append(card);
+		}
+	} catch (error) {
+		target.replaceChildren(node("p", "notice error", error.message));
+	}
+}
+
 async function bootstrap() {
 	byId("auth-mode").addEventListener("click", () => setAuthMode(state.mode === "login" ? "register" : "login"));
 	byId("forgot-link").addEventListener("click", () => showCard("forgot-card"));
@@ -404,13 +901,25 @@ async function bootstrap() {
 		const data = registration
 			? { name: values.get("name"), email: values.get("email"), password: values.get("password"), organizationName: values.get("organizationName") }
 			: { email: values.get("email"), password: values.get("password") };
-		try {
+	try {
 			const result = await api(registration ? "/api/register" : "/api/login", "POST", data, true);
+			if (registration) {
+				setAuthMode("login");
+				byId("auth-form").elements.email.value = String(values.get("email") || "");
+				setNotice("auth-message", result.message || "Sign in to continue.", "success");
+				return;
+			}
+			if (result.mfaRequired) {
+				showCard("mfa-login-card");
+				setNotice("mfa-login-message", result.message || "Enter your MFA code.");
+				return;
+			}
 			state.user = result.user;
 			state.csrf = result.csrfToken;
 			state.organizationId = result.organizationId;
 			showApp();
 			await loadOrganizations();
+			await loadAccountSecurity();
 			await handleInvitation();
 		} catch (error) {
 			setNotice("auth-message", error.message, "error");
@@ -433,10 +942,245 @@ async function bootstrap() {
 			setNotice("reset-message", result.message, "success");
 		} catch (error) { setNotice("reset-message", error.message, "error"); }
 	});
+	byId("mfa-login-form").addEventListener("submit", async event => {
+		event.preventDefault();
+		const form = event.currentTarget;
+		const values = new FormData(form);
+		try {
+			const result = await api("/api/login/mfa", "POST", { code: values.get("code") }, true);
+			state.user = result.user;
+			state.csrf = result.csrfToken;
+			state.organizationId = result.organizationId;
+			form.reset();
+			showCard("auth-card");
+			showApp();
+			await loadOrganizations();
+			await loadAccountSecurity();
+			await handleInvitation();
+		} catch (error) { setNotice("mfa-login-message", error.message, "error"); }
+	});
+	byId("mfa-login-cancel").addEventListener("click", () => {
+		setNotice("mfa-login-message", "");
+		showCard("auth-card");
+	});
+	byId("sso-login-button").addEventListener("click", () => {
+		const organizationId = byId("sso-org-id").value.trim();
+		if (!organizationId) {
+			setNotice("auth-message", "Enter an organization ID to start SSO sign-in.", "error");
+			return;
+		}
+		location.href = `/api/auth/sso/start?organizationId=${encodeURIComponent(organizationId)}`;
+	});
+	byId("step-up-form").addEventListener("submit", async event => {
+		event.preventDefault();
+		const form = event.currentTarget;
+		const values = new FormData(form);
+		try {
+			await api("/api/account/step-up", "POST", { password: values.get("password"), code: values.get("code") });
+			form.reset();
+			setNotice("step-up-message", "Identity verified for 15 minutes.", "success");
+			await loadAccountSecurity();
+		} catch (error) { setNotice("step-up-message", error.message, "error"); }
+	});
+	byId("mfa-setup-form").addEventListener("submit", async event => {
+		event.preventDefault();
+		const form = event.currentTarget;
+		const values = new FormData(form);
+		try {
+			const result = await api("/api/account/mfa/setup", "POST", { password: values.get("password") });
+			form.reset();
+			const details = byId("mfa-setup-details");
+			details.replaceChildren(
+				node("h3", "", "Add this secret to your authenticator app"),
+				node("pre", "", result.secret),
+				node("p", "muted", result.otpauthUri)
+			);
+			details.hidden = false;
+			byId("mfa-confirm-form").hidden = false;
+			setNotice("mfa-message", "Enter a code from the authenticator app to finish setup.");
+		} catch (error) { setNotice("mfa-message", error.message, "error"); }
+	});
+	byId("mfa-confirm-form").addEventListener("submit", async event => {
+		event.preventDefault();
+		const form = event.currentTarget;
+		const values = new FormData(form);
+		try {
+			const result = await api("/api/account/mfa/confirm", "POST", { code: values.get("code") });
+			form.reset();
+			await loadAccountSecurity();
+			showOneTimeSecret("mfa-recovery-codes", "Recovery codes", result.recoveryCodes.join("\n"));
+			setNotice("mfa-message", "MFA enabled. Store the recovery codes in a safe place.", "success");
+		} catch (error) { setNotice("mfa-message", error.message, "error"); }
+	});
+	byId("mfa-disable-form").addEventListener("submit", async event => {
+		event.preventDefault();
+		const form = event.currentTarget;
+		const values = new FormData(form);
+		if (!window.confirm("Disable MFA for your account?")) return;
+		try {
+			await api("/api/account/mfa/disable", "POST", { password: values.get("password"), code: values.get("code") });
+			form.reset();
+			byId("mfa-recovery-codes").hidden = true;
+			byId("mfa-setup-details").hidden = true;
+			setNotice("mfa-message", "MFA disabled.", "success");
+			await loadAccountSecurity();
+		} catch (error) { setNotice("mfa-message", error.message, "error"); }
+	});
+	byId("mfa-recovery-form").addEventListener("submit", async event => {
+		event.preventDefault();
+		const form = event.currentTarget;
+		const values = new FormData(form);
+		try {
+			const result = await api("/api/account/mfa/recovery-codes", "POST", { password: values.get("password"), code: values.get("code") });
+			form.reset();
+			showOneTimeSecret("mfa-recovery-codes", "New recovery codes", result.recoveryCodes.join("\n"));
+			setNotice("mfa-message", "Recovery codes regenerated. Old codes no longer work.", "success");
+		} catch (error) { setNotice("mfa-message", error.message, "error"); }
+	});
+	byId("sessions-refresh").addEventListener("click", () => loadSessions());
+	byId("sessions-revoke-others").addEventListener("click", async () => {
+		if (!window.confirm("Sign out every other active session?")) return;
+		try {
+			const result = await api("/api/account/sessions", "DELETE", { confirm: true });
+			setNotice("password-message", `${result.revoked} other session(s) revoked.`, "success");
+			await loadSessions();
+		} catch (error) { setNotice("password-message", error.message, "error"); }
+	});
+	byId("change-password-form").addEventListener("submit", async event => {
+		event.preventDefault();
+		const form = event.currentTarget;
+		const values = new FormData(form);
+		try {
+			await api("/api/account/password", "POST", { currentPassword: values.get("currentPassword"), newPassword: values.get("newPassword") });
+			form.reset();
+			setNotice("password-message", "Password changed. Other sessions were signed out.", "success");
+			await loadSessions();
+		} catch (error) { setNotice("password-message", error.message, "error"); }
+	});
+	byId("enterprise-refresh").addEventListener("click", () => loadEnterpriseStatus());
+	byId("governance-export-button").addEventListener("click", async () => {
+		try {
+			const data = await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/data-export`);
+			downloadJson(`AgentGuard-organization-${state.organizationId}.json`, data);
+			setNotice("enterprise-message", "Organization data exported.", "success");
+		} catch (error) { setNotice("enterprise-message", error.message, "error"); }
+	});
+	byId("governance-purge-button").addEventListener("click", async () => {
+		if (!window.confirm("Purge expired chat, assessment, and invitation data for this organization now?")) return;
+		try {
+			const result = await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/governance/purge`, "POST", { confirm: true });
+			setNotice("enterprise-message", `Purged ${result.chat_conversations_removed} chat conversations, ${result.assessments_removed} assessments, and ${result.invitations_removed} invitations.`, "success");
+			await loadEnterpriseStatus();
+		} catch (error) { setNotice("enterprise-message", error.message, "error"); }
+	});
+	byId("api-key-form").addEventListener("submit", async event => {
+		event.preventDefault();
+		const form = event.currentTarget;
+		const values = new FormData(form);
+		const scopes = values.getAll("scope");
+		if (!scopes.length) {
+			setNotice("api-key-message", "Select at least one scope.", "error");
+			return;
+		}
+		try {
+			const result = await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/api-keys`, "POST", { name: values.get("name"), scopes, expiresInDays: Number(values.get("expiresInDays")) });
+			form.reset();
+			showOneTimeSecret("api-key-created", "API key token", result.token);
+			setNotice("api-key-message", "API key created.", "success");
+			await loadApiKeys();
+			await loadEnterpriseStatus();
+		} catch (error) { setNotice("api-key-message", error.message, "error"); }
+	});
+	byId("sso-form").addEventListener("submit", async event => {
+		event.preventDefault();
+		const form = event.currentTarget;
+		const values = new FormData(form);
+		try {
+			await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/sso`, "PUT", {
+				providerName: values.get("providerName"),
+				issuer: values.get("issuer"),
+				clientId: values.get("clientId"),
+				clientSecret: values.get("clientSecret"),
+				scopes: values.get("scopes"),
+				defaultRole: values.get("defaultRole"),
+				autoProvision: values.get("autoProvision") === "on",
+				enabled: values.get("enabled") === "on"
+			});
+			form.elements.clientSecret.value = "";
+			setNotice("sso-message", "SSO settings saved.", "success");
+			await loadSso();
+			await loadEnterpriseStatus();
+		} catch (error) { setNotice("sso-message", error.message, "error"); }
+	});
+	byId("sso-disable-button").addEventListener("click", async () => {
+		if (!window.confirm("Disable SSO for this organization?")) return;
+		try {
+			await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/sso`, "DELETE", { confirm: true });
+			setNotice("sso-message", "SSO disabled.", "success");
+			await loadSso();
+			await loadEnterpriseStatus();
+		} catch (error) { setNotice("sso-message", error.message, "error"); }
+	});
+	byId("scim-token-form").addEventListener("submit", async event => {
+		event.preventDefault();
+		const form = event.currentTarget;
+		const values = new FormData(form);
+		try {
+			const result = await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/scim-tokens`, "POST", { name: values.get("name"), role: values.get("role") });
+			form.reset();
+			showOneTimeSecret("scim-token-created", "SCIM bearer token", result.value);
+			setNotice("scim-message", "SCIM token created.", "success");
+			await loadScimTokens();
+			await loadEnterpriseStatus();
+		} catch (error) { setNotice("scim-message", error.message, "error"); }
+	});
+	byId("siem-form").addEventListener("submit", async event => {
+		event.preventDefault();
+		const form = event.currentTarget;
+		const values = new FormData(form);
+		const subscribedEvents = String(values.get("subscribedEvents") || "*").split(",").map(item => item.trim()).filter(Boolean);
+		try {
+			await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/siem`, "PUT", {
+				url: values.get("url"),
+				secret: values.get("secret"),
+				subscribedEvents,
+				enabled: values.get("enabled") === "on"
+			});
+			form.elements.secret.value = "";
+			setNotice("siem-message", "SIEM webhook saved.", "success");
+			await loadSiem();
+			await loadEnterpriseStatus();
+		} catch (error) { setNotice("siem-message", error.message, "error"); }
+	});
+	byId("siem-test-button").addEventListener("click", async () => {
+		try {
+			const result = await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/siem/test`, "POST", {});
+			setNotice("siem-message", result.delivered ? `Test event delivered (HTTP ${result.status}).` : `Test event failed: ${result.errorCode || "delivery failed"}.`, result.delivered ? "success" : "error");
+			await loadSiem();
+			await loadOutbox();
+		} catch (error) { setNotice("siem-message", error.message, "error"); }
+	});
+	byId("siem-remove-button").addEventListener("click", async () => {
+		if (!window.confirm("Remove the SIEM webhook from this organization?")) return;
+		try {
+			await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/siem`, "DELETE", { confirm: true });
+			setNotice("siem-message", "SIEM webhook removed.", "success");
+			await loadSiem();
+			await loadEnterpriseStatus();
+		} catch (error) { setNotice("siem-message", error.message, "error"); }
+	});
+	byId("outbox-refresh").addEventListener("click", () => loadOutbox());
+	byId("outbox-process-button").addEventListener("click", async () => {
+		try {
+			const result = await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/security/outbox/process`, "POST", {});
+			setNotice("outbox-message", `Processed ${result.processed} event(s): ${result.delivered} delivered, ${result.retried} retried, ${result.deadLettered} dead-letter, ${result.skipped} skipped.`, "success");
+			await loadOutbox();
+			await loadEnterpriseStatus();
+		} catch (error) { setNotice("outbox-message", error.message, "error"); }
+	});
 	byId("logout-button").addEventListener("click", async () => {
 		try { await api("/api/logout", "POST", {}); } catch { /* clear local UI regardless */ }
-		state.chatMessages = [];
-		byId("chat-messages").replaceChildren();
+		resetChat();
 		showAuth();
 	});
 	byId("organization-select").addEventListener("change", async event => {
@@ -445,40 +1189,113 @@ async function bootstrap() {
 			state.organizationId = result.organizationId;
 			state.role = result.role;
 			state.historyPage = 1;
-			state.chatMessages = [];
-			byId("chat-messages").replaceChildren();
+			resetChat();
 			await loadOrganizationData();
 		} catch (error) { setNotice("workspace-message", error.message, "error"); }
 	});
 	byId("organization-form").addEventListener("submit", async event => {
 		event.preventDefault();
+		const form = event.currentTarget;
 		try {
-			const name = new FormData(event.currentTarget).get("name");
+			const name = new FormData(form).get("name");
 			const result = await api("/api/orgs", "POST", { name });
 			state.organizationId = result.id;
 			state.role = "owner";
-			event.currentTarget.reset();
+			form.reset();
 			await loadOrganizations();
 			setNotice("workspace-message", "Organization created.", "success");
 		} catch (error) { setNotice("workspace-message", error.message, "error"); }
 	});
 	byId("organization-settings-form").addEventListener("submit", async event => {
 		event.preventDefault();
+		const values = new FormData(event.currentTarget);
+		const retentionDays = Number(values.get("assessmentRetentionDays"));
+		if (!Number.isInteger(retentionDays) || retentionDays < 1 || retentionDays > 3650) {
+			setNotice("workspace-message", "Enter assessment retention days from 1 to 3650.", "error");
+			return;
+		}
+		const chatRetentionValue = values.get("chatRetentionDays");
+		const chatRetentionDays = chatRetentionValue === "" || chatRetentionValue === null ? null : Number(chatRetentionValue);
+		if (chatRetentionDays !== null && (!Number.isInteger(chatRetentionDays) || chatRetentionDays < 1 || chatRetentionDays > 365)) {
+			setNotice("workspace-message", "Enter chat retention days from 1 to 365, or leave it blank for the default.", "error");
+			return;
+		}
 		try {
-			const name = new FormData(event.currentTarget).get("name");
-			await api(`/api/orgs/${encodeURIComponent(state.organizationId)}`, "PATCH", { name });
+			const name = values.get("name");
+			await api(`/api/orgs/${encodeURIComponent(state.organizationId)}`, "PATCH", { name, assessmentRetentionDays: retentionDays, chatRetentionDays });
 			setNotice("workspace-message", "Organization settings saved.", "success");
 			await loadOrganizations();
 		} catch (error) { setNotice("workspace-message", error.message, "error"); }
 	});
+	byId("account-export-button").addEventListener("click", exportAccount);
+	byId("account-delete-form").addEventListener("submit", async event => {
+		event.preventDefault();
+		const form = event.currentTarget;
+		const values = new FormData(form);
+		if (!window.confirm("Delete your account permanently?")) return;
+		try {
+			await api("/api/account", "DELETE", { password: values.get("password"), confirm: values.get("confirm") });
+			form.reset();
+			resetChat();
+			showAuth();
+			setNotice("auth-message", "Account deleted.", "success");
+		} catch (error) { setNotice("account-message", error.message, "error"); }
+	});
+	byId("transfer-form").addEventListener("submit", async event => {
+		event.preventDefault();
+		const form = event.currentTarget;
+		const values = new FormData(form);
+		if (!window.confirm("Transfer organization ownership to this member?")) return;
+		try {
+			await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/transfer-ownership`, "POST", {
+				userId: values.get("userId"),
+				password: values.get("password"),
+				confirm: values.get("confirm")
+			});
+			form.reset();
+			setNotice("account-message", "Organization ownership transferred.", "success");
+			await loadOrganizations();
+		} catch (error) { setNotice("account-message", error.message, "error"); }
+	});
+	byId("organization-delete-form").addEventListener("submit", async event => {
+		event.preventDefault();
+		const form = event.currentTarget;
+		const values = new FormData(form);
+		if (!window.confirm("Delete this organization and its data permanently?")) return;
+		try {
+			await api(`/api/orgs/${encodeURIComponent(state.organizationId)}`, "DELETE", {
+				confirm: values.get("confirm"),
+				password: values.get("password")
+			});
+			form.reset();
+			state.organizationId = null;
+			state.role = null;
+			resetChat();
+			await loadOrganizations();
+			setNotice("workspace-message", "Organization deleted.", "success");
+		} catch (error) { setNotice("account-message", error.message, "error"); }
+	});
 	byId("invite-form").addEventListener("submit", invite);
 	byId("assessment-button").addEventListener("click", runAssessment);
 	byId("report-button").addEventListener("click", downloadReport);
+	byId("assessment-export-button").addEventListener("click", downloadAssessmentExport);
 	byId("history-refresh").addEventListener("click", () => loadHistory());
 	byId("severity-filter").addEventListener("change", () => { state.historyPage = 1; loadHistory(); });
 	byId("history-previous").addEventListener("click", () => { state.historyPage = Math.max(1, state.historyPage - 1); loadHistory(); });
 	byId("history-next").addEventListener("click", () => { state.historyPage++; loadHistory(); });
-	byId("audit-refresh").addEventListener("click", loadAudit);
+	byId("audit-refresh").addEventListener("click", () => { loadAudit(); loadAuditArchives(); });
+	byId("audit-export-button").addEventListener("click", downloadAuditExport);
+	byId("audit-archive-button").addEventListener("click", async () => {
+		if (!window.confirm("Seal old audit events into an immutable archive? Events are not deleted.")) return;
+		try {
+			const result = await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/audit-logs/archives`, "POST", { confirm: true });
+			setNotice("audit-message", `Archived ${result.event_count} audit events.`, "success");
+			await loadAuditArchives();
+		} catch (error) {
+			setNotice("audit-message", error.message, "error");
+		}
+	});
+	byId("chat-new-button").addEventListener("click", () => { resetChat(); setNotice("chat-status", "Started a new conversation."); });
 	byId("chat-form").addEventListener("submit", sendChat);
 	byId("user-input").addEventListener("keydown", event => {
 		if (event.key === "Enter" && !event.shiftKey) {
@@ -488,7 +1305,7 @@ async function bootstrap() {
 	});
 	const initialUrl = new URL(location.href);
 	const fragmentParameters = new URLSearchParams(initialUrl.hash.slice(1));
-	const incomingToken = fragmentParameters.get("token") || initialUrl.searchParams.get("token");
+	const incomingToken = fragmentParameters.get("token");
 	state.resetToken = location.pathname.includes("reset-password") ? incomingToken : null;
 	state.invitationToken = location.pathname.includes("invitation") ? incomingToken : null;
 	if (initialUrl.searchParams.has("token") || initialUrl.hash) {
@@ -508,8 +1325,9 @@ async function bootstrap() {
 		state.organizationId = session.organizationId;
 		state.role = session.role;
 		showApp();
-		byId("chat-messages").append(node("div", "message assistant", "Hello. Ask me about defensive AI-agent security practices."));
+		resetChat();
 		await loadOrganizations();
+		await loadAccountSecurity();
 		await handleInvitation();
 	} catch {
 		showAuth();

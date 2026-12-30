@@ -8,33 +8,60 @@ The application is a Cloudflare Worker with static assets in `public/`, API logi
 
 Passwords are hashed with per-password random salts using Web Crypto PBKDF2-HMAC-SHA-256 (210,000 iterations). The server issues 256-bit random session tokens and stores only SHA-256 digests in D1. Sessions expire after seven days; login replaces the presented session, password reset revokes all sessions, and logout deletes the current session. Cookies are `Secure`, `HttpOnly`, `SameSite=Strict`, and `Path=/`.
 
-The `/api/session` response supplies a CSRF nonce held only in JavaScript memory. State-changing endpoints require both an exact same-origin `Origin` and a matching `X-CSRF-Token`. Configure `APP_ORIGIN` to the canonical deployment origin. API JSON payloads are size-limited, and server-side validation is authoritative.
+The `/api/session` response supplies a CSRF nonce held only in JavaScript memory. State-changing endpoints require both an exact same-origin `Origin` and a matching `X-CSRF-Token`. Origin checking fails closed: `APP_ORIGIN` must be configured and must be a valid canonical origin (no credentials, path, query, or fragment). Plain HTTP is accepted only for `localhost`, `127.0.0.1`, and `[::1]` development hosts. If `APP_ORIGIN` is missing or invalid, state-changing API requests are rejected with 403.
 
-Reset/invitation links use cryptographically random tokens; only hashes are persisted. Link tokens are placed in URL fragments, removed from browser history after page startup, and are not sent in the initial HTTP request. Resets expire after 30 minutes and are consumed once; invitations expire after seven days and are accepted only by an authenticated user whose email matches the invite. Password-reset responses do not reveal account existence. A Resend API integration sends email server-side. If email is not configured, reset requests still return a generic response and no reset token is exposed; invitation requests fail safely.
+Password-reset and invitation links are generated only from a trusted configured origin. `APP_ORIGIN` is required. If `PUBLIC_APP_URL` is configured, it must be a valid canonical origin and must match `APP_ORIGIN`. If these checks fail, reset requests return the generic response without creating a token or sending email, and invitation creation fails with 503. Link tokens are placed in URL fragments, removed from browser history after page startup, and are not sent in the initial HTTP request. Legacy `?token=` query parameters are ignored and removed by the browser. Resets expire after 30 minutes and are consumed once; invitations expire after seven days and are accepted only by an authenticated user whose email matches the invite.
 
-Persistent throttles use a hash of the trusted `CF-Connecting-IP`, action, and (where appropriate) account identity. User-provided forwarding headers are ignored. Configure Cloudflare edge protections and monitor D1/storage capacity for production traffic.
+Registration and invitation responses do not reveal whether an email is already registered or is already a member. Registration returns the same 202 response for new and existing addresses and does not create a session. Inviting an existing member or an address with a pending invitation returns the same 201 response as a successful invitation without sending another email. Password-reset responses are generic. Login failures return the same 401 message and run a dummy password verification when the account is absent.
+
+Persistent throttles use a hash of the trusted `CF-Connecting-IP`, action, and (where appropriate) account identity. User-provided forwarding headers are ignored. Each bucket increment is one SQL `INSERT ... ON CONFLICT DO UPDATE ... RETURNING count` statement; tests exercise concurrent increments against local SQLite. Cleanup of expired rows is a separate batch and is not part of the counter update. Cloudflare D1 behavior under distributed production load has not been benchmarked in this repository; configure Cloudflare edge protections and monitor D1 capacity for production traffic.
+
+Internal errors are logged as structured JSON with the operation, method, sanitized path, and error class name. Request bodies, passwords, emails, tokens, secrets, error messages, and provider responses are not logged. Email provider failures log only a status or error class name.
 
 ## Roles
 
 | Capability | Owner | Admin | Analyst | Viewer |
 | --- | --- | --- | --- | --- |
 | Read organization details | Yes | Yes | Yes | Yes |
-| Change organization settings | Yes | Yes | No | No |
-| List/manage members | Yes | Yes, except owner/admin restrictions | No | No |
+| Change organization settings, assessment retention, and chat retention | Yes | Yes | No | No |
+| List/manage members and invitations | Yes | Yes, except owner/admin restrictions | No | No |
 | Create assessments | Yes | Yes | Yes | No |
 | Read/export assessments | Yes | Yes | Yes | Yes |
-| Read audit log | Yes | Yes | No | No |
-| Use AI assistant | Yes | Yes | Yes | No |
+| Delete assessments | Yes | Yes | No | No |
+| Read/export audit log, create/list/download sealed audit archives | Yes | Yes | No | No |
+| Transfer ownership / delete organization | Yes | No | No | No |
+| Export/delete own account | Yes, after transferring owned organizations | Yes, after transferring owned organizations | Yes | Yes |
+| Use AI assistant and own chat history | Yes | Yes | Yes | No |
 
 The API looks up organization membership for each organization-scoped request. IDs, roles, and permissions supplied by a browser are never trusted. Report/detail queries include both the requested object ID and organization ID.
 
 ## Tenant and data boundaries
 
-The D1 schema has explicit foreign keys and organization membership relationships. The only persisted assessment payload is the deterministic assessment result, containing rule status, explanations, recommendations, paths, and limitations; the original config is never inserted or logged. Assessment results redact candidate secret values. Chat messages remain in browser memory and are submitted only to the authenticated organization's chat route; no chat history is persisted or provided to the model from D1. The assistant receives only its security prompt and the current request messages.
+The D1 schema has explicit foreign keys and organization membership relationships. The only persisted assessment payload is the deterministic assessment result, containing rule status, explanations, recommendations, paths, and limitations; the original config is never inserted or logged. Assessment results redact candidate secret values.
 
-Audit rows contain actor, organization, event, timestamp, and bounded safe metadata. Triggers reject audit row updates and deletes. Application routes expose audit events only to owner/admin roles. Avoid adding sensitive user input or secrets to audit metadata.
+Persistent chat history is stored in `chat_conversations` and `chat_messages`. Each conversation and message includes the organization ID and owning user ID. List, read, append, and delete queries require all of: matching organization membership with `chat:use`, organization ID, user ID, conversation ID where applicable, and a non-expired conversation. A non-owner user in the same organization receives 404 for another user's conversation. Chat retention is resolved per organization: the deployment default is `CHAT_RETENTION_DAYS` (integer 1-365, default 30; invalid values fall back to 30), and owners/admins can set `chatRetentionDays` (integer 1-365 or null to use the deployment default). Conversations and messages expire after the organization's retention window following the last activity; expired conversations for the current user and organization are deleted on chat access. Deleting a user or organization removes their chat history. The model receives only its security prompt and the current request messages; organization IDs and organization records are not inserted into the model prompt.
+
+Audit rows contain actor, organization, event, timestamp, and bounded safe metadata. Triggers reject audit row deletes and reject updates to identity, event, metadata, or timestamp fields. The only permitted update is the foreign-key action that clears `actor_user_id` to null when the referenced user account is deleted. Application routes expose audit events only to owner/admin roles and scope list/export queries by organization ID. Audit logs are retained after organization deletion and after account deletion (the actor reference becomes null), because the audit table is append-only. Organization deletion removes assessments, invitations, chat conversations/messages, and memberships. Do not add sensitive user input or secrets to audit metadata.
+
+Audit events are retained indefinitely by default and there is no individual event deletion route. Archival copies old events older than `AUDIT_ARCHIVE_AFTER_DAYS` (integer 1-3650, default 365) into the `audit_archives` table, sealed with a SHA-256 digest over the organization, archive window, and ordered entries. Archive rows have append-only triggers; the only permitted update is `created_by` clearing to null after account deletion. Archive queries require matching organization membership and organization ID, list metadata without entries, and verify the digest and entry count before returning entries. Archives remain after organization deletion. Archiving does not delete any hot audit event.
+
+## Account and organization controls
+
+- `GET /api/account/export`: authenticated user's profile, memberships, and assessment summaries created by that user. No password hashes, token hashes, or session secrets are included.
+- `DELETE /api/account`: requires CSRF, current password, and `confirm: "DELETE"`. Fails with 409 if the user is still an owner of any organization. Deletes the user and their sessions, resets, reviews/memberships, and chat history. Assessments created by the user and invitations sent by the user are preserved with a null creator/inviter reference.
+- `POST /api/orgs/:id/transfer-ownership`: owner only; requires target member, current password, and `confirm: "TRANSFER"`. Updates roles in one D1 batch while keeping exactly one owner.
+- `DELETE /api/orgs/:id`: owner only; requires current password and `confirm` equal to the exact organization name. Deletes organization records and retains append-only audit events under the organization ID.
+- Invitations: `GET /api/orgs/:id/invitations` lists pending invitations without token hashes; `DELETE /api/orgs/:id/invitations/:invitationId` revokes a pending invitation after CSRF and `confirm: true`. Admins cannot revoke admin invitations.
+- Assessments: retention is configured with `PATCH /api/orgs/:id` using `assessmentRetentionDays` (integer 1-3650). Chat retention is configured with the same endpoint using `chatRetentionDays` (integer 1-365 or null). Expired assessments for the organization are purged when assessments are listed, created, viewed, or exported. `DELETE /api/orgs/:id/assessments/:assessmentId` requires `assess:manage` and `confirm: true`. `GET /api/orgs/:id/assessments/export` exports up to 500 latest assessments. Existing single-report export remains at `GET /api/orgs/:id/assessments/:assessmentId?format=json`.
+- Audit export: `GET /api/orgs/:id/audit-logs/export` exports up to 5000 latest organization audit entries and records an `audit.exported` event.
+- Audit archives: `POST /api/orgs/:id/audit-logs/archives` (owner/admin, `confirm: true`) seals eligible old events; `GET /api/orgs/:id/audit-logs/archives` lists archive metadata; `GET /api/orgs/:id/audit-logs/archives/:archiveId` verifies and returns archive entries. Archive creation records an `audit.archived` event and archive access records `audit.archive_accessed`.
+- Health: `GET /api/health` returns `status`, `service`, `database` (`ok` or `unavailable`), and `timestamp` only. It returns 200 when the database check passes and 503 otherwise. It exposes no secrets, bindings, configuration values, or infrastructure identifiers.
+
+All destructive actions require server-side authorization and CSRF validation. Member removal, invitation revocation, assessment deletion, conversation deletion, account deletion, and organization deletion also require confirmation fields; the dashboard asks for confirmation before sending them.
 
 ## D1 setup and migrations
+
+Migrations are in `migrations/`: `0001_platform.sql`, `0002_governance.sql`, `0003_operations.sql`, and `0004_enterprise.sql` (ownership guard, MFA, OIDC SSO, API keys, SCIM, outbox, SIEM, and archive signing/overlap protections). Apply all migrations in order to a new database. Existing upgrade tests cover 0001 through 0003; run migration tests against a staging copy before applying 0004 to production.
 
 1. Create a D1 database and note the real ID Wrangler returns:
 
@@ -42,7 +69,7 @@ Audit rows contain actor, organization, event, timestamp, and bounded safe metad
    npx wrangler d1 create agentguard-db
    ```
 
-2. Add the actual database name and ID under `d1_databases` in `wrangler.jsonc`, using binding `DB` and migrations directory `migrations`. `wrangler.jsonc` intentionally contains no fabricated Cloudflare ID. If using `npm run e2e:dev`, copy the same binding to `wrangler.e2e.jsonc`.
+2. Add the actual database name and ID under `d1_databases` in `wrangler.jsonc`, using binding `DB` and migrations directory `migrations`. The top-level `wrangler.jsonc` intentionally contains no fabricated production Cloudflare ID. If using `npm run e2e:dev`, copy the same binding to `wrangler.e2e.jsonc`.
 3. Apply locally:
 
    ```sh
@@ -51,21 +78,23 @@ Audit rows contain actor, organization, event, timestamp, and bounded safe metad
 
 4. For a separately provisioned remote database, apply with `--remote` only when intentionally operating on that database. Never run this command against production without the organization's deployment approval.
 
-The initial migration creates users, organizations, organization memberships, hashed sessions, password resets, invitations, assessments, audit logs, persistent rate limits, indexes, constraints, and append-only audit triggers. Keep future schema changes in new numbered migration files; do not edit an already-applied migration.
+Migration `0001_platform.sql` creates the initial tables. Migration `0002_governance.sql` adds assessment retention, ownership-transfer/deletion support, preserved assessments/invitations on user deletion, retained append-only audit events after organization deletion, and chat tables. Migration `0003_operations.sql` adds per-organization chat retention and immutable audit archives. Keep future schema changes in new numbered migration files; do not edit an already-applied migration.
 
 ### Dedicated Preview database
 
-The Worker Preview configuration maps `DB` to the dedicated `agentguard-preview-db` database under `previews.d1_databases` in `wrangler.jsonc`; it does not add a D1 binding to the top-level production configuration. The separate `wrangler.preview-migrations.jsonc` file exposes that same database to Wrangler migrations as `PREVIEW_DB`. When intentionally ready to initialize/update the Preview database, run:
+The Worker Preview configuration maps `DB` to the dedicated `agentguard-preview-db` database under `previews.d1_databases` in `wrangler.jsonc`; it does not add a D1 binding to the top-level production configuration. The separate `wrangler.preview-migrations.jsonc` file exposes that same database to Wrangler migrations as `PREVIEW_DB` and contains the existing dedicated Preview identity committed by the repository owner. No Cloudflare credentials or API keys are committed.
+
+When intentionally ready to initialize/update the Preview database, use the manual GitHub Actions workflow `Preview D1 migrations` on branch `agentguard-platform-completion-v1` or run:
 
 ```sh
 npx wrangler d1 migrations apply agentguard-preview-db --remote --config wrangler.preview-migrations.jsonc
 ```
 
-This command targets the remote Preview D1 database. Do not run it until explicitly authorized.
+This command targets the remote Preview D1 database. Do not run it until explicitly authorized. This repository pass did not apply any migration.
 
 ## Local development
 
-Requirements: Node.js 22+, npm, Wrangler, D1, and Workers AI access.
+Requirements: Node.js 24 recommended (Node 22.5+ for `node:sqlite` tests), npm, Wrangler, D1, and Workers AI access.
 
 ```sh
 npm ci
@@ -75,37 +104,87 @@ npx wrangler d1 migrations apply agentguard-db --local
 npm run dev
 ```
 
-Local Worker URL defaults to `http://localhost:8787`; set `APP_ORIGIN` to exactly that origin in `.dev.vars`. Local Workers AI usage may require Wrangler login and may incur account usage. `.dev.vars` is gitignored.
+Local Worker URL defaults to `http://localhost:8787`; set `APP_ORIGIN` to exactly that origin in `.dev.vars`. If `PUBLIC_APP_URL` is set, it must equal `APP_ORIGIN`. Local Workers AI usage may require Wrangler login and may incur account usage. `.dev.vars` is gitignored.
 
 ## Configuration and secrets
 
 Public/non-secret runtime configuration:
 
-- `APP_ORIGIN`: exact canonical origin for state-changing Origin checks; required for production.
-- `PUBLIC_APP_URL`: optional public base URL for reset/invitation links; defaults to request origin.
+- `APP_ORIGIN`: required exact canonical origin for Origin checks and email link generation.
+- `PUBLIC_APP_URL`: optional public origin for reset/invitation links; if set, must be valid and must equal `APP_ORIGIN`.
 - `EMAIL_FROM`: verified sender identity configured with Resend.
+- `CHAT_RETENTION_DAYS`: optional deployment default for chat history retention (integer 1-365, default 30; invalid values fall back to 30).
+- `AUDIT_ARCHIVE_AFTER_DAYS`: optional archive threshold for old audit events (integer 1-3650, default 365; invalid values fall back to 365).
+- `SECURITY_ALERT_WEBHOOK_URL`: optional provider-neutral HTTPS webhook destination for allowlisted security alerts. Not configured in this repository. Without a valid URL, alert delivery is skipped and reported as skipped.
 
-Private server-only secret:
+Private server-only secrets:
 
-- `EMAIL_API_KEY`: Resend API key. Configure hosted deployments with `npx wrangler secret put EMAIL_API_KEY`. For local development, set it only in ignored `.dev.vars`. It is never included in browser assets, model prompts, or audit events.
+- `EMAIL_API_KEY`: Resend API key. Configure hosted deployments with `npx wrangler secret put EMAIL_API_KEY`.
+- `SECURITY_ALERT_WEBHOOK_TOKEN`: optional Bearer token for the configured alert webhook.
+- `CREDENTIAL_ENCRYPTION_KEY`: required for MFA, OIDC client secrets, and SIEM signing secrets. Use 32 random bytes encoded as base64 or base64url. Rotating it invalidates encrypted MFA secrets, OIDC client secrets, and SIEM signing secrets until they are reconfigured.
+- `AUDIT_ARCHIVE_HMAC_KEY`: required for creating and verifying signed audit archives. Use a random value of at least 32 characters.
+- `AI_GATEWAY_URL`: optional Canonical HTTPS Cloudflare AI Gateway URL without credentials, query, fragment, loopback, or private host. When set, chat tries the gateway and falls back to Workers AI.
+- `AI_GATEWAY_TOKEN`: optional Bearer token for the AI Gateway.
 
-No Cloudflare account IDs, D1 IDs, credentials, or API keys are committed. Set `PUBLIC_APP_URL` and `APP_ORIGIN` to HTTPS production origins before real users are invited.
+Local backup/restore only: `BACKUP_HMAC_KEY` or `--hmac-key-file`. Never store keys in manifests, browser assets, source files, or logs.
+
+No Cloudflare credentials or API keys are committed. Existing Preview database identifiers are present only in preview configuration. Set `APP_ORIGIN` and `PUBLIC_APP_URL` to HTTPS production origins before real users are invited.
+
+## Enterprise endpoints
+
+Account routes:
+
+- `GET /api/account/mfa`, `POST /api/account/mfa/setup`, `POST /api/account/mfa/confirm`, `POST /api/account/mfa/disable`, `POST /api/account/mfa/recovery-codes`
+- `POST /api/account/step-up`
+- `GET /api/account/sessions`, `DELETE /api/account/sessions`, `DELETE /api/account/sessions/:sessionId`
+- `POST /api/account/password`, `GET /api/account/export`, `DELETE /api/account`
+- `POST /api/login/mfa`, `GET /api/auth/sso/start?organizationId=...`, `GET /api/auth/sso/callback`
+
+Organization owner/admin routes (step-up required for mutations):
+
+- `GET|POST /api/orgs/:organizationId/api-keys`, `POST .../api-keys/:keyId/rotate`, `DELETE .../api-keys/:keyId`
+- `GET|POST /api/orgs/:organizationId/scim-tokens`, `DELETE .../scim-tokens/:tokenId`
+- `GET|PUT|DELETE /api/orgs/:organizationId/sso`
+- `GET|PUT|DELETE /api/orgs/:organizationId/siem`, `POST .../siem/test`
+- `GET /api/orgs/:organizationId/security/status`, `GET .../security/outbox`, `POST .../security/outbox/process`, `POST .../security/outbox/:eventId/retry`, `DELETE .../security/outbox/:eventId`
+- `GET /api/orgs/:organizationId/governance`, `POST .../governance/purge`, `GET .../data-export`
+
+SCIM base URL: `https://<app-origin>/scim/v2/<organizationId>` with `GET|POST .../Users`, `GET|PUT|PATCH|DELETE .../Users/:id`, and `GET .../ServiceProviderConfig`. Use SCIM bearer tokens created in the dashboard. API keys use `Authorization: Bearer agk_...` and allowlisted scopes; they cannot manage the organization or transfer ownership.
+
+OIDC callback URL: `https://<app-origin>/api/auth/sso/callback`. Configure the same URL at the identity provider. Discovery uses `<issuer>/.well-known/openid-configuration`; PKCE S256, state, nonce, JWKS validation, verified email, and safe linking are enforced. OIDC-created accounts receive an unusable random password hash and must use SSO or password reset.
 
 ## Email provider
 
-Create a Resend account, verify the sender domain/address, set `EMAIL_FROM`, then configure `EMAIL_API_KEY` as a Worker secret. The integration uses Resend's server-side email endpoint with tokenized, expiring links. Failed delivery deletes the just-created reset/invitation row and does not expose a link/token. Provider responses and request bodies are not logged.
+Create a Resend account, verify the sender domain/address, set `EMAIL_FROM`, then configure `EMAIL_API_KEY` as a Worker secret. The integration uses Resend's server-side email endpoint with tokenized, expiring links. Failed delivery deletes the just-created reset/invitation row and does not expose a link/token. Provider responses and request bodies are not logged. Without Resend configuration, reset requests return the generic message and no token is created; invitation creation fails with 503.
 
 ## Testing and checks
 
 ```sh
 npm test
+npm run test:migrations
 npm run check
+npm run test:e2e
+npm run readiness:staging
 ```
 
-The Vitest suite exercises password hashing, role policy, assessment evidence/redaction, unauthenticated access, cross-tenant denial, origin checks, and frontend rendering safety without a live Cloudflare account or email provider. `npm run check` type-checks and runs `wrangler deploy --dry-run`.
+The Vitest suite exercises password hashing, role policy, assessment evidence/redaction, unauthenticated access, cross-tenant denial, fail-closed origin checks, trusted email-link generation, non-enumerating registration/invitation responses, sanitized logging, concurrent rate-limit increments, account export/deletion, ownership transfer, organization deletion, invitation listing/revocation, assessment retention/deletion/export, audit export, audit archival and archive integrity, health output, alert filtering and webhook adapter behavior, backup/restore integrity and tamper rejection, staging readiness checks, configurable chat retention and isolation, and frontend token/XSS regressions. Tests use a local in-memory SQLite adapter that applies all migrations; no live Cloudflare account or email provider is used. `npm run test:migrations` runs the existing upgrade tests for migrations 0001 through 0003; migration 0004 adds enterprise tables and triggers. `npm run check` type-checks and runs `wrangler deploy --dry-run`.
 
-## Deployment preparation
+`npm run test:e2e` runs real Chromium browser tests against the local Worker handler, local SQLite adapter, static assets, and a fake local email capture. It requires the Playwright Chromium headless shell (`npx playwright install chromium --only-shell`) and skips with a message when browser tooling is unavailable. It does not deploy or call Cloudflare. `npm run readiness:staging` performs offline staging configuration checks and never prints secret values.
 
-Before a real deployment, configure the D1 binding using its actual database ID, apply migrations to the intended database, bind Workers AI, set `APP_ORIGIN` and `PUBLIC_APP_URL`, configure `EMAIL_FROM`, add `EMAIL_API_KEY` as a Worker secret, and verify HTTPS/cookie behavior. Review data retention, Cloudflare account limits, backups, incident response, and provider terms for the intended organization. This repository's checks do not deploy.
+The test adapter is not a substitute for tests against Cloudflare's D1 service in a staging account. Email delivery, Workers AI model output, cookie behavior in a deployed Worker, alert webhook delivery, and Cloudflare edge rate limiting still require preview/staging verification.
 
-Current intentional limitations: no SSO/MFA, user-driven account deletion, ownership transfer, invitation management/revocation UI, assessment deletion/retention UI, or persistent chat conversations. Comprehensive D1-backed integration coverage for account reset, invitation, concurrency, and every role/action combination remains necessary before a commercial production launch. The assessment engine is a static configuration review, not an external penetration test. The app does not claim production certification.
+## Deployment preparation and current limitations
+
+Before a real deployment, configure the production D1 binding using its actual database ID, apply migrations to the intended database with explicit approval, bind Workers AI, set `APP_ORIGIN` and `PUBLIC_APP_URL`, configure `EMAIL_FROM`, add `EMAIL_API_KEY` as a Worker secret, and verify HTTPS/cookie behavior. Review data retention, Cloudflare account limits, backups, incident response, and provider terms for the intended organization. This repository's checks do not deploy.
+
+Current intentional limitations:
+
+- No SAML, SCIM Groups, SCIM bulk operations, billing, or admin-wide chat audit UI.
+- No production D1 database ID is committed and no production migration was applied in this pass.
+- Email delivery requires real Resend configuration; tests mock the provider.
+- MFA, OIDC SSO, SCIM, API keys, SIEM, and AI Gateway require live staging verification with real providers. OIDC requires a provider discovery document, JWKS, and verified email claims.
+- Local/test SQLite backup and restore scripts are implemented with HMAC manifests, mode-0600 files, integrity/foreign-key checks, and schema validation. Production D1 backup, point-in-time restore, and production restore drills remain operator/Cloudflare requirements. See [OPERATIONS.md](OPERATIONS.md).
+- Assessment engine is a static configuration review, not an external penetration test.
+- Audit logs and archives are append-only and retained after organization deletion; there is no per-event audit deletion workflow. Archives do not delete hot audit events.
+- Security alert delivery requires an operator-configured HTTPS webhook. SIEM delivery requires a per-organization HTTPS webhook; without one, outbox events are marked skipped.
+- The app does not claim production certification.

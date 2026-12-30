@@ -21,6 +21,9 @@
 		"directory": "./public",
 		"not_found_handling": "single-page-application"
 	},
+	"triggers": {
+		"crons": ["* * * * *"]
+	},
 	"observability": {
 		"enabled": true
 	},

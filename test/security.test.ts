@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { Env } from "../src/types";
 import { handlePlatformRequest } from "../src/platform";
-import { can, hashPassword, sha256, validEmail, validPassword, verifyPassword } from "../src/security";
+import { can, configuredAppOrigin, hashPassword, sha256, trustedEmailBaseUrl, validEmail, validPassword, verifyPassword } from "../src/security";
 
 describe("credential primitives and policy", () => {
 	it("hashes passwords with a salted PBKDF2 encoding and verifies them", async () => {
@@ -29,19 +29,43 @@ describe("credential primitives and policy", () => {
 
 	it("enforces role permissions independently from UI state", () => {
 		expect(can("owner", "members:manage")).toBe(true);
+		expect(can("owner", "assess:manage")).toBe(true);
 		expect(can("admin", "audit:read")).toBe(true);
 		expect(can("analyst", "assess:create")).toBe(true);
+		expect(can("analyst", "assess:manage")).toBe(false);
 		expect(can("analyst", "members:manage")).toBe(false);
 		expect(can("viewer", "assess:read")).toBe(true);
 		expect(can("viewer", "assess:create")).toBe(false);
 		expect(can("viewer", "chat:use")).toBe(false);
 	});
+
+	it("accepts only canonical configured origins", () => {
+		expect(configuredAppOrigin("https://agentguard.example")).toBe("https://agentguard.example");
+		expect(configuredAppOrigin("http://localhost:8787")).toBe("http://localhost:8787");
+		expect(configuredAppOrigin("http://agentguard.example")).toBeNull();
+		expect(configuredAppOrigin("https://user:pass@agentguard.example")).toBeNull();
+		expect(configuredAppOrigin("https://agentguard.example/path")).toBeNull();
+		expect(configuredAppOrigin("https://agentguard.example?x=1")).toBeNull();
+		expect(configuredAppOrigin("not a url")).toBeNull();
+	});
+
+	it("requires a trusted matching link base for email links", () => {
+		expect(trustedEmailBaseUrl({ APP_ORIGIN: "https://agentguard.example" })).toBe("https://agentguard.example");
+		expect(trustedEmailBaseUrl({
+			APP_ORIGIN: "https://agentguard.example",
+			PUBLIC_APP_URL: "https://agentguard.example"
+		})).toBe("https://agentguard.example");
+		expect(trustedEmailBaseUrl({ APP_ORIGIN: "https://agentguard.example", PUBLIC_APP_URL: "https://evil.example" })).toBeNull();
+		expect(trustedEmailBaseUrl({ APP_ORIGIN: undefined })).toBeNull();
+		expect(trustedEmailBaseUrl({ APP_ORIGIN: "invalid" })).toBeNull();
+	});
 });
 
 describe("protected API boundary", () => {
-	const env = (first: (sql: string) => unknown = () => null) => ({
+	const env = (first: (sql: string) => unknown = () => null, overrides: Record<string, unknown> = {}) => ({
 		AI: { run: async () => new ReadableStream() },
 		ASSETS: { fetch: async () => new Response("asset") },
+		APP_ORIGIN: "https://agentguard.test",
 		DB: {
 			prepare(sql: string) {
 				return {
@@ -55,7 +79,8 @@ describe("protected API boundary", () => {
 				};
 			},
 			batch: async () => []
-		}
+		},
+		...overrides
 	}) as unknown as Env;
 
 	it("rejects organization endpoints without a session", async () => {
@@ -86,6 +111,26 @@ describe("protected API boundary", () => {
 			body: JSON.stringify({})
 		}), env());
 		expect(response.status).toBe(403);
+	});
+
+	it("fails closed when APP_ORIGIN is missing or invalid", async () => {
+		for (const appOrigin of [undefined, "", "invalid", "http://agentguard.test", "https://agentguard.test/path"]) {
+			const response = await handlePlatformRequest(new Request("https://agentguard.test/api/login", {
+				method: "POST",
+				headers: { Origin: "https://agentguard.test", "Content-Type": "application/json" },
+				body: JSON.stringify({ email: "user@example.test", password: "long-password-123" })
+			}), env(() => null, { APP_ORIGIN: appOrigin }));
+			expect(response.status).toBe(403);
+		}
+	});
+
+	it("accepts a state-changing request from the exact configured origin", async () => {
+		const response = await handlePlatformRequest(new Request("https://agentguard.test/api/login", {
+			method: "POST",
+			headers: { Origin: "https://agentguard.test", "Content-Type": "application/json" },
+			body: JSON.stringify({ email: "user@example.test", password: "long-password-123" })
+		}), env());
+		expect(response.status).toBe(401);
 	});
 
 	it("rejects malformed, wrong-content-type, and oversized JSON input", async () => {
@@ -139,10 +184,25 @@ describe("protected API boundary", () => {
 	});
 });
 
-describe("frontend XSS regression", () => {
+describe("frontend XSS and token handling regression", () => {
 	it("renders untrusted text without assigning innerHTML", () => {
-		for (const path of ["public/chat.js", "public/agentguard.js"]) {
-			expect(readFileSync(path, "utf8")).not.toMatch(/\.innerHTML\s*=/);
-		}
+		expect(readFileSync("public/agentguard.js", "utf8")).not.toMatch(/\.innerHTML\s*=/);
+	});
+
+	it("reads reset and invitation tokens only from URL fragments", () => {
+		const script = readFileSync("public/agentguard.js", "utf8");
+		expect(script).toContain("initialUrl.hash");
+		expect(script).not.toMatch(/searchParams\.get\(\s*["']token["']\s*\)/);
+	});
+
+	it("removes the legacy unused chat script", () => {
+		expect(() => readFileSync("public/chat.js", "utf8")).toThrow();
+	});
+
+	it("references only dashboard element IDs that exist", () => {
+		const html = readFileSync("public/index.html", "utf8");
+		const script = readFileSync("public/agentguard.js", "utf8");
+		const ids = new Set([...script.matchAll(/byId\("([^"]+)"\)/g)].map(match => match[1]));
+		for (const id of ids) expect(html).toContain(`id="${id}"`);
 	});
 });

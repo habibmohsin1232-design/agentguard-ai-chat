@@ -1,0 +1,168 @@
+import { execFileSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, describe, expect, it } from "vitest";
+import { backupLocalDatabase, createLocalDatabase, inspectSqliteDatabase, restoreLocalDatabase } from "../scripts/lib/backup.mjs";
+
+const temporaryDirectories: string[] = [];
+
+function tempDirectory() {
+	const directory = mkdtempSync(join(tmpdir(), "agentguard-backup-test-"));
+	temporaryDirectories.push(directory);
+	return directory;
+}
+
+afterEach(() => {
+	for (const directory of temporaryDirectories.splice(0)) rmSync(directory, { recursive: true, force: true });
+});
+
+function seedLocalDatabase(path: string) {
+	const db = new DatabaseSync(path);
+	try {
+		const now = 1_800_000_000;
+		db.prepare("INSERT INTO users (id, email, display_name, password_hash, created_at) VALUES (?, ?, ?, ?, ?)")
+			.run("user-1", "backup@example.test", "Backup User", "pbkdf2-sha256$210000$salt$hash", now);
+		db.prepare("INSERT INTO organizations (id, name, created_at, assessment_retention_days, chat_retention_days) VALUES (?, ?, ?, ?, ?)")
+			.run("org-1", "Backup Org", now, 180, 21);
+		db.prepare("INSERT INTO organization_members (organization_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)")
+			.run("org-1", "user-1", "owner", now);
+		db.prepare("INSERT INTO assessments (id, organization_id, created_by, outcome, severity, findings_json, rule_version, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+			.run("assessment-1", "org-1", "user-1", "no_configuration_risks_detected", "low", '{"checks":[]}', "1.0", now);
+		db.prepare("INSERT INTO audit_logs (id, organization_id, actor_user_id, event_type, metadata_json, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+			.run("audit-1", "org-1", "user-1", "organization.created", "{}", now);
+		db.prepare("INSERT INTO chat_conversations (id, organization_id, user_id, title, created_at, updated_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+			.run("chat-1", "org-1", "user-1", "Backup chat", now, now, now + 3600);
+		db.prepare("INSERT INTO chat_messages (id, conversation_id, organization_id, user_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+			.run("message-1", "chat-1", "org-1", "user-1", "user", "Hello", now);
+	} finally {
+		db.close();
+	}
+}
+
+function createSeededDatabase(directory: string, name = "source.sqlite") {
+	const path = createLocalDatabase(join(directory, name));
+	seedLocalDatabase(path);
+	return path;
+}
+
+describe("local backup and restore automation", () => {
+	it("creates a verified backup manifest and restores all records into a new database", () => {
+		const directory = tempDirectory();
+		const sourcePath = createSeededDatabase(directory);
+		const result = backupLocalDatabase({
+			sourcePath,
+			outputDirectory: join(directory, "backups"),
+			now: new Date("2026-01-02T03:04:05Z")
+		});
+		expect(existsSync(result.backupPath)).toBe(true);
+		expect(result.backupPath.endsWith("agentguard-local-20260102T030405Z.sqlite")).toBe(true);
+		expect(result.integrity).toBe("ok");
+		expect(result.manifest.format).toBe("agentguard-local-backup-v1");
+		expect(result.manifest.integrity).toBe("ok");
+		expect(result.manifest.schemaVersion).toBe(3);
+		expect(result.manifest.sha256).toMatch(/^[0-9a-f]{64}$/);
+		expect(result.manifest.rowCounts.users).toBe(1);
+		expect(result.manifest.rowCounts.audit_logs).toBe(1);
+		expect(result.manifest.rowCounts.chat_messages).toBe(1);
+		const manifestFromDisk = JSON.parse(readFileSync(result.manifestPath, "utf8"));
+		expect(manifestFromDisk).toEqual(result.manifest);
+		expect(inspectSqliteDatabase(result.backupPath).integrity).toBe("ok");
+
+		const targetPath = join(directory, "restored", "restored.sqlite");
+		const restored = restoreLocalDatabase({
+			backupPath: result.backupPath,
+			manifestPath: result.manifestPath,
+			targetPath
+		});
+		expect(restored.restoredTo).toBe(targetPath);
+		expect(restored.integrity).toBe("ok");
+		expect(restored.schemaVersion).toBe(3);
+		expect(restored.rowCounts).toEqual(result.manifest.rowCounts);
+		const db = new DatabaseSync(targetPath, { readOnly: true });
+		try {
+			expect(db.prepare("SELECT email FROM users WHERE id = 'user-1'").get()).toEqual({ email: "backup@example.test" });
+			expect(db.prepare("SELECT name, chat_retention_days FROM organizations WHERE id = 'org-1'").get()).toEqual({ name: "Backup Org", chat_retention_days: 21 });
+			expect(db.prepare("SELECT event_type FROM audit_logs WHERE id = 'audit-1'").get()).toEqual({ event_type: "organization.created" });
+			expect(db.prepare("SELECT content FROM chat_messages WHERE id = 'message-1'").get()).toEqual({ content: "Hello" });
+			expect(db.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
+		} finally {
+			db.close();
+		}
+		const restoredWritable = new DatabaseSync(targetPath);
+		try {
+			expect(() => restoredWritable.prepare("DELETE FROM audit_logs WHERE id = 'audit-1'").run()).toThrow(/append-only/);
+		} finally {
+			restoredWritable.close();
+		}
+	});
+
+	it("rejects tampered backups, manifests, and integrity failures", () => {
+		const directory = tempDirectory();
+		const sourcePath = createSeededDatabase(directory);
+		const result = backupLocalDatabase({ sourcePath, outputDirectory: join(directory, "backups") });
+		const targetPath = join(directory, "restore-target.sqlite");
+
+		const tamperedBackup = join(directory, "tampered.sqlite");
+		copyFileSync(result.backupPath, tamperedBackup);
+		const bytes = readFileSync(tamperedBackup);
+		bytes[200] ^= 0xff;
+		writeFileSync(tamperedBackup, bytes);
+		expect(() => restoreLocalDatabase({ backupPath: tamperedBackup, manifestPath: result.manifestPath, targetPath })).toThrow(/checksum/);
+		expect(existsSync(targetPath)).toBe(false);
+
+		const appendedBackup = join(directory, "appended.sqlite");
+		copyFileSync(result.backupPath, appendedBackup);
+		writeFileSync(appendedBackup, Buffer.concat([readFileSync(appendedBackup), Buffer.from([0])]));
+		expect(() => restoreLocalDatabase({ backupPath: appendedBackup, manifestPath: result.manifestPath, targetPath })).toThrow(/size/);
+
+		const tamperedManifestPath = join(directory, "tampered.manifest.json");
+		const tamperedManifest = JSON.parse(readFileSync(result.manifestPath, "utf8"));
+		tamperedManifest.sha256 = "0".repeat(64);
+		writeFileSync(tamperedManifestPath, JSON.stringify(tamperedManifest));
+		expect(() => restoreLocalDatabase({ backupPath: result.backupPath, manifestPath: tamperedManifestPath, targetPath })).toThrow(/checksum/);
+
+		writeFileSync(targetPath, "existing file");
+		expect(() => restoreLocalDatabase({ backupPath: result.backupPath, manifestPath: result.manifestPath, targetPath })).toThrow(/already exists/);
+		const forced = restoreLocalDatabase({ backupPath: result.backupPath, manifestPath: result.manifestPath, targetPath, force: true });
+		expect(forced.integrity).toBe("ok");
+		expect(inspectSqliteDatabase(targetPath).integrity).toBe("ok");
+
+		const garbagePath = join(directory, "garbage.sqlite");
+		writeFileSync(garbagePath, "not a sqlite database");
+		expect(() => backupLocalDatabase({ sourcePath: garbagePath, outputDirectory: join(directory, "garbage-backups") })).toThrow(/Not a SQLite/);
+		expect(() => backupLocalDatabase({ sourcePath: "https://example.test/remote.sqlite", outputDirectory: join(directory, "remote") })).toThrow(/local SQLite file path/);
+	});
+
+	it("runs backup and restore through the command-line scripts", () => {
+		const directory = tempDirectory();
+		const sourcePath = createSeededDatabase(directory);
+		const outputDirectory = join(directory, "cli-backups");
+		const backupStdout = execFileSync(process.execPath, [
+			"scripts/backup-local.mjs",
+			"--source", sourcePath,
+			"--output", outputDirectory,
+			"--label", "cli-test"
+		], { cwd: process.cwd(), encoding: "utf8" });
+		const backupResult = JSON.parse(backupStdout) as {
+			backupPath: string; manifestPath: string; integrity: string; rowCounts: Record<string, number>;
+		};
+		expect(backupResult.integrity).toBe("ok");
+		expect(backupResult.rowCounts.users).toBe(1);
+		expect(existsSync(backupResult.backupPath)).toBe(true);
+		expect(existsSync(backupResult.manifestPath)).toBe(true);
+
+		const targetPath = join(directory, "cli-restored.sqlite");
+		const restoreStdout = execFileSync(process.execPath, [
+			"scripts/restore-local.mjs",
+			"--backup", backupResult.backupPath,
+			"--manifest", backupResult.manifestPath,
+			"--target", targetPath
+		], { cwd: process.cwd(), encoding: "utf8" });
+		const restoreResult = JSON.parse(restoreStdout) as { restoredTo: string; integrity: string; rowCounts: Record<string, number> };
+		expect(restoreResult.restoredTo).toBe(targetPath);
+		expect(restoreResult.integrity).toBe("ok");
+		expect(restoreResult.rowCounts).toEqual(backupResult.rowCounts);
+	});
+});

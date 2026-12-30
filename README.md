@@ -1,188 +1,65 @@
 # AgentGuard Global
 
-AgentGuard Global is a Cloudflare Workers platform for read-only AI-agent security assessments, organization-scoped reports, and defensive AI security guidance. It uses Cloudflare Workers AI with the existing `@cf/google/gemma-4-26b-a4b-it` model. Assessment configuration is analyzed in memory; only sanitized findings and summaries are persisted.
+AgentGuard Global is a Cloudflare Workers platform for read-only AI-agent security assessments, organization-scoped reports, and defensive AI security guidance. It uses Cloudflare D1, Workers AI, and optional Cloudflare AI Gateway. Assessment configuration is analyzed in memory; only sanitized findings and summaries are persisted.
 
-Platform features include secure email/password accounts, D1-backed organizations and role-based access, hashed sessions and reset tokens, persistent request throttling, invitation email, auditable assessment/report workflows, and an authenticated streaming security assistant. The assistant has no tools and receives no organization records.
+## Implemented platform features
+
+- Email/password accounts with PBKDF2-HMAC-SHA-256 password hashes and hashed session, reset, invitation, MFA challenge, API key, and SCIM tokens. Secure `__Host-` cookies with `HttpOnly`, `Secure`, `SameSite=Strict`, and `Path=/`.
+- Fail-closed same-origin and CSRF checks for cookie-authenticated state changes. Exact canonical `APP_ORIGIN`; plain HTTP is accepted only for loopback development.
+- Organizations, memberships, and server-side roles for owners, admins, analysts, and viewers. Queries are scoped by organization and user identifiers.
+- Atomic ownership transfer with conditional updates and a database guard. A concurrent member change rolls back the whole transfer.
+- Account security: TOTP MFA with encrypted secrets, one-time recovery codes, replay protection, 15-minute step-up authentication, session listing/revocation, password change, export, and deletion.
+- OIDC SSO with discovery, PKCE S256, single-use state bound to a browser cookie, nonce, JWKS signature verification, exact issuer/audience checks, and verified-email account linking. Client secrets are encrypted at rest.
+- Enterprise API keys with allowlisted scopes, expiry, hashing, rotation, revocation, rate limiting, and audit events.
+- SCIM 2.0 user provisioning (`/scim/v2/:organizationId/Users`) with organization-scoped bearer tokens, hashed storage, pagination, filters, create/read/update/patch/delete, and owner protection.
+- Durable security-event outbox with scheduled processing, exponential-backoff retries, dead-letter state, manual retry, and discard.
+- SIEM webhook integration with HTTPS-only SSRF protections, encrypted signing secret, HMAC request signatures, secret redaction, and test delivery.
+- Optional Cloudflare AI Gateway with automatic Workers AI fallback.
+- Scheduled maintenance every 15 minutes: expired sessions, password resets, invitations, MFA challenges, OIDC states, rate-limit records, old outbox rows, and expired chat history for all organizations including inactive and removed users. Chat history is also removed when a member is removed.
+- Enterprise data governance: organization data export, manual expired-data purge, retention settings, member management, and governance status.
+- Read-only assessments with retention, export, deletion, and deterministic rule results.
+- Append-only organization audit log with pagination and export. Signed audit archives with SHA-256 digest, HMAC-SHA256 signature, 500-event/512 KiB limits, unique windows, overlap trigger, and append-only triggers.
+- Persistent per-user/per-organization chat with configurable retention.
+- Provider-neutral security alerts with static allowlisted payloads and a configured HTTPS webhook.
+- Local/test backup and restore with mode-0600 backup and manifest files, HMAC-signed manifests, atomic writes, SHA-256 checks, integrity checks, foreign-key checks, schema validation, and restore re-verification.
+- Offline staging readiness checks for D1, preview database rejection, Workers AI binding and adapter, cookies/HSTS, email/origin, enterprise secrets, AI Gateway URL, and migration files/tracking.
+- Responsive dashboard with real status and controls for MFA, sessions, API keys, SSO, SCIM, SIEM/outbox, governance, and existing assessment/chat/audit features.
+
+## External requirements and configuration
+
+Required for production: a real D1 database binding (`DB`), Workers AI binding (`AI`), canonical HTTPS `APP_ORIGIN`, `PUBLIC_APP_URL` when used, `EMAIL_FROM`, `EMAIL_API_KEY` for email, and Worker secrets `CREDENTIAL_ENCRYPTION_KEY` (32 bytes, base64/base64url) and `AUDIT_ARCHIVE_HMAC_KEY` (at least 32 characters). Optional: `AI_GATEWAY_URL`, `AI_GATEWAY_TOKEN`, `SECURITY_ALERT_WEBHOOK_URL`, `SECURITY_ALERT_WEBHOOK_TOKEN`, `CHAT_RETENTION_DAYS`, `AUDIT_ARCHIVE_AFTER_DAYS`. Local backup/restore uses `BACKUP_HMAC_KEY` or `--hmac-key-file`.
+
+OIDC SSO, SCIM, API keys, MFA, and SIEM configuration are managed in the application and stored in D1. Secrets are encrypted with `CREDENTIAL_ENCRYPTION_KEY`; plaintext tokens are returned only once at creation or rotation.
+
+Production D1 backup, point-in-time restore, live OIDC provider setup, live SIEM receivers, and production restore drills remain operator responsibilities. The local backup scripts do not cover D1. See [PLATFORM_SETUP.md](docs/PLATFORM_SETUP.md), [OPERATIONS.md](docs/OPERATIONS.md), [SECURITY.md](SECURITY.md), and [PRIVACY.md](PRIVACY.md).
+
+## Database migrations
+
+- `migrations/0001_platform.sql`: base users, organizations, memberships, sessions, resets, invitations, assessments, append-only audit logs, and rate limits.
+- `migrations/0002_governance.sql`: assessment retention, ownership-transfer/deletion support, preserved creator references, and chat tables.
+- `migrations/0003_operations.sql`: chat retention and immutable audit archives.
+- `migrations/0004_enterprise.sql`: ownership guard, user MFA, OIDC SSO tables, API keys, SCIM tokens/identities, security-event outbox, SIEM webhooks, audit archive HMAC column and unique/overlap protections.
+
+Do not edit an already-applied migration. Do not apply migrations to a live database without explicit approval.
 
 ## Local development
 
-Requirements: Node.js 22+, npm, Wrangler, a Cloudflare account with Workers AI enabled, and a D1 database.
-
-1. Install exact locked dependencies: `npm ci`.
-2. Create a D1 database: `npx wrangler d1 create agentguard-db`.
-3. Add the returned database name and actual ID to the `d1_databases` section documented in `wrangler.jsonc`. Do not use a fabricated ID.
-4. Apply migrations locally: `npx wrangler d1 migrations apply agentguard-db --local`.
-5. Copy `.dev.vars.example` to `.dev.vars` and set `APP_ORIGIN` to `http://localhost:8787`. Set email variables only when testing email delivery.
-6. Run `npm run dev`. Local Workers AI usage may require Cloudflare authentication and may incur account usage.
-
-See [platform setup and operations](docs/PLATFORM_SETUP.md) for the architecture, role matrix, migration and deployment steps, email setup, and security details.
-
-## Configuration and secrets
-
-Public/non-secret runtime values: `APP_ORIGIN` (canonical origin), optional `PUBLIC_APP_URL` (email link base URL), and `EMAIL_FROM` (verified Resend sender). Private server-only secret: `EMAIL_API_KEY`, configured in hosted environments with `npx wrangler secret put EMAIL_API_KEY`. Never put the provider key in browser code. Without email configuration, password-reset requests return a generic message without a token; invitation requests fail safely.
-
-The migration `migrations/0001_platform.sql` creates D1 user, organization, membership, session, reset, invitation, assessment, append-only audit, and persistent rate-limit tables. No D1 IDs or secrets are committed. The initial config intentionally has no fabricated database ID; add the actual value returned by Wrangler before local DB-backed development or deployment.
+1. Install locked dependencies: `npm ci`.
+2. Create a D1 database with Wrangler and add its real binding to `wrangler.jsonc`.
+3. Apply migrations locally: `npx wrangler d1 migrations apply <database-name> --local`.
+4. Copy `.dev.vars.example` to `.dev.vars`, set `APP_ORIGIN`, and generate secrets with `openssl rand -base64 32` for `CREDENTIAL_ENCRYPTION_KEY` and a long random value for `AUDIT_ARCHIVE_HMAC_KEY`.
+5. Run `npm run dev`.
 
 ## Checks
 
 ```sh
 npm test
+npm run test:migrations
 npm run check
+npm run test:e2e
+npm run readiness:staging -- --config wrangler.jsonc --env-file .dev.vars
+BACKUP_HMAC_KEY=<secret> npm run backup:local -- --source ./local.sqlite --output ./backups
+BACKUP_HMAC_KEY=<secret> npm run restore:local -- --backup ./backups/<file>.sqlite --manifest ./backups/<file>.sqlite.manifest.json --target ./restored.sqlite
 ```
 
-The checks do not deploy or require a live email provider. See the platform setup guide for known limitations, including no SSO/MFA or ownership-transfer flow and the static/read-only scope of assessments.
-
-<details>
-<summary>Archived Cloudflare chat template notes</summary>
-
-The remaining text below describes the original template only and is not the current setup guide.
-
-<!-- dash-content-start -->
-
-## Demo
-
-This template demonstrates how to build an AI-powered chat interface using Cloudflare Workers AI with streaming responses. It features:
-
-- Real-time streaming of AI responses using Server-Sent Events (SSE)
-- Easy customization of models and system prompts
-- Support for AI Gateway integration
-- Clean, responsive UI that works on mobile and desktop
-
-## Features
-
-- 💬 Simple and responsive chat interface
-- ⚡ Server-Sent Events (SSE) for streaming responses
-- 🧠 Powered by Cloudflare Workers AI LLMs
-- 🛠️ Built with TypeScript and Cloudflare Workers
-- 📱 Mobile-friendly design
-- 🔄 Maintains chat history on the client
-- 🔎 Built-in Observability logging
-<!-- dash-content-end -->
-
-## Getting Started
-
-### Prerequisites
-
-- [Node.js](https://nodejs.org/) (v18 or newer)
-- [Wrangler CLI](https://developers.cloudflare.com/workers/wrangler/install-and-update/)
-- A Cloudflare account with Workers AI access
-
-### Installation
-
-1. Clone this repository:
-
-   ```bash
-   git clone https://github.com/cloudflare/templates.git
-   cd templates/llm-chat-app
-   ```
-
-2. Install dependencies:
-
-   ```bash
-   npm install
-   ```
-
-3. Generate Worker type definitions:
-   ```bash
-   npm run cf-typegen
-   ```
-
-### Development
-
-Start a local development server:
-
-```bash
-npm run dev
-```
-
-This will start a local server at http://localhost:8787.
-
-Note: Using Workers AI accesses your Cloudflare account even during local development, which will incur usage charges.
-
-### Deployment
-
-Deploy to Cloudflare Workers:
-
-```bash
-npm run deploy
-```
-
-### Monitor
-
-View real-time logs associated with any deployed Worker:
-
-```bash
-npm wrangler tail
-```
-
-## Project Structure
-
-```
-/
-├── public/             # Static assets
-│   ├── index.html      # Chat UI HTML
-│   └── chat.js         # Chat UI frontend script
-├── src/
-│   ├── index.ts        # Main Worker entry point
-│   └── types.ts        # TypeScript type definitions
-├── test/               # Test files
-├── wrangler.jsonc      # Cloudflare Worker configuration
-├── tsconfig.json       # TypeScript configuration
-└── README.md           # This documentation
-```
-
-## How It Works
-
-### Backend
-
-The backend is built with Cloudflare Workers and uses the Workers AI platform to generate responses. The main components are:
-
-1. **API Endpoint** (`/api/chat`): Accepts POST requests with chat messages and streams responses
-2. **Streaming**: Uses Server-Sent Events (SSE) for real-time streaming of AI responses
-3. **Workers AI Binding**: Connects to Cloudflare's AI service via the Workers AI binding
-
-### Frontend
-
-The frontend is a simple HTML/CSS/JavaScript application that:
-
-1. Presents a chat interface
-2. Sends user messages to the API
-3. Processes streaming responses in real-time
-4. Maintains chat history on the client side
-
-## Customization
-
-### Changing the Model
-
-To use a different AI model, update the `MODEL_ID` constant in `src/index.ts`. You can find available models in the [Cloudflare Workers AI documentation](https://developers.cloudflare.com/workers-ai/models/).
-
-### Using AI Gateway
-
-The template includes commented code for AI Gateway integration, which provides additional capabilities like rate limiting, caching, and analytics.
-
-To enable AI Gateway:
-
-1. [Create an AI Gateway](https://dash.cloudflare.com/?to=/:account/ai/ai-gateway) in your Cloudflare dashboard
-2. Uncomment the gateway configuration in `src/index.ts`
-3. Replace `YOUR_GATEWAY_ID` with your actual AI Gateway ID
-4. Configure other gateway options as needed:
-   - `skipCache`: Set to `true` to bypass gateway caching
-   - `cacheTtl`: Set the cache time-to-live in seconds
-
-Learn more about [AI Gateway](https://developers.cloudflare.com/ai-gateway/).
-
-### Modifying the System Prompt
-
-The default system prompt can be changed by updating the `SYSTEM_PROMPT` constant in `src/index.ts`.
-
-### Styling
-
-The UI styling is contained in the `<style>` section of `public/index.html`. You can modify the CSS variables at the top to quickly change the color scheme.
-
-## Resources
-
-- [Cloudflare Workers Documentation](https://developers.cloudflare.com/workers/)
-- [Cloudflare Workers AI Documentation](https://developers.cloudflare.com/workers-ai/)
-- [Workers AI Models](https://developers.cloudflare.com/workers-ai/models/)
-
-</details>
+Tests use local SQLite and a local Chromium harness; they do not use Cloudflare credentials. Live provider behavior requires staging verification.
