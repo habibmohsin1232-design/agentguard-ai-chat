@@ -1,10 +1,10 @@
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
-import { backupLocalDatabase, createLocalDatabase, inspectSqliteDatabase, restoreLocalDatabase } from "../scripts/lib/backup.mjs";
+import { backupLocalDatabase, createLocalDatabase, inspectSqliteDatabase, restoreLocalDatabase, signBackupManifest } from "../scripts/lib/backup.mjs";
 
 // Synthetic test-only key. Never use this value for a real backup.
 const TEST_BACKUP_HMAC_KEY = "test-only-backup-hmac-key-not-for-production-2026";
@@ -49,6 +49,27 @@ function createSeededDatabase(directory: string, name = "source.sqlite") {
 	return path;
 }
 
+function createV6Database(directory: string, name = "source-v6.sqlite") {
+	const migrationsDirectory = join(directory, "migrations-v6");
+	mkdirSync(migrationsDirectory, { recursive: true });
+	for (const file of readdirSync(join(process.cwd(), "migrations"))) {
+		if (/^000[1-6]_.*\.sql$/.test(file)) {
+			copyFileSync(join(process.cwd(), "migrations", file), join(migrationsDirectory, file));
+		}
+	}
+	const path = createLocalDatabase(join(directory, name), migrationsDirectory);
+	seedLocalDatabase(path);
+	return path;
+}
+
+function rewriteManifest(result: { manifestPath: string }, mutator: (manifest: Record<string, unknown>) => void) {
+	const manifest = JSON.parse(readFileSync(result.manifestPath, "utf8")) as Record<string, unknown>;
+	mutator(manifest);
+	manifest.hmac = signBackupManifest(manifest as never, TEST_BACKUP_HMAC_KEY);
+	writeFileSync(result.manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+	return manifest;
+}
+
 describe("local backup and restore automation", () => {
 	it("creates a verified backup manifest and restores all records into a new database", () => {
 		const directory = tempDirectory();
@@ -67,12 +88,12 @@ describe("local backup and restore automation", () => {
 		expect(result.manifest.hmac).toMatch(/^[0-9a-f]{64}$/);
 		expect(result.manifest.integrity).toBe("ok");
 		expect(result.manifest.foreignKeyViolations).toBe(0);
-		expect(result.manifest.schemaVersion).toBe(6);
+		expect(result.manifest.schemaVersion).toBe(7);
 		expect(result.manifest.sha256).toMatch(/^[0-9a-f]{64}$/);
 		expect(result.manifest.rowCounts.users).toBe(1);
 		expect(result.manifest.rowCounts.audit_logs).toBe(1);
 		expect(result.manifest.rowCounts.chat_messages).toBe(1);
-		expect(result.manifest.tables).toEqual(expect.arrayContaining(["api_keys", "user_mfa", "monitoring_assets", "monitoring_observations", "monitoring_incidents", "organization_contracts", "organization_usage_events", "organization_saml_configs", "saml_cache", "scim_groups", "scim_group_members"]));
+		expect(result.manifest.tables).toEqual(expect.arrayContaining(["api_keys", "user_mfa", "monitoring_assets", "monitoring_observations", "monitoring_incidents", "organization_contracts", "organization_usage_events", "organization_saml_configs", "saml_cache", "scim_groups", "scim_group_members", "billing_webhook_events"]));
 		expect(statSync(result.backupPath).mode & 0o777).toBe(0o600);
 		expect(statSync(result.manifestPath).mode & 0o777).toBe(0o600);
 		const manifestFromDisk = JSON.parse(readFileSync(result.manifestPath, "utf8"));
@@ -89,7 +110,7 @@ describe("local backup and restore automation", () => {
 		expect(restored.restoredTo).toBe(targetPath);
 		expect(restored.integrity).toBe("ok");
 		expect(restored.hmacVerified).toBe(true);
-		expect(restored.schemaVersion).toBe(6);
+		expect(restored.schemaVersion).toBe(7);
 		expect(statSync(targetPath).mode & 0o777).toBe(0o600);
 		expect(restored.rowCounts).toEqual(result.manifest.rowCounts);
 		const db = new DatabaseSync(targetPath, { readOnly: true });
@@ -188,5 +209,159 @@ describe("local backup and restore automation", () => {
 		expect(restoreResult.restoredTo).toBe(targetPath);
 		expect(restoreResult.integrity).toBe("ok");
 		expect(restoreResult.rowCounts).toEqual(backupResult.rowCounts);
+	});
+
+	it("restores a genuine schema v6 backup without billing_webhook_events", () => {
+		const directory = tempDirectory();
+		const sourcePath = createV6Database(directory);
+		const result = backupLocalDatabase({
+			sourcePath,
+			outputDirectory: join(directory, "backups"),
+			hmacKey: TEST_BACKUP_HMAC_KEY
+		});
+		expect(result.manifest.schemaVersion).toBe(6);
+		expect(result.manifest.tables).not.toContain("billing_webhook_events");
+		const targetPath = join(directory, "restored-v6.sqlite");
+		const restored = restoreLocalDatabase({
+			backupPath: result.backupPath,
+			manifestPath: result.manifestPath,
+			targetPath,
+			hmacKey: TEST_BACKUP_HMAC_KEY
+		});
+		expect(restored.schemaVersion).toBe(6);
+		expect(restored.tables).not.toContain("billing_webhook_events");
+		expect(inspectSqliteDatabase(targetPath).tables).not.toContain("billing_webhook_events");
+	});
+
+	it("restores a legacy schema v6 backup that contains billing_webhook_events", () => {
+		const directory = tempDirectory();
+		const sourcePath = createSeededDatabase(directory);
+		const result = backupLocalDatabase({
+			sourcePath,
+			outputDirectory: join(directory, "backups"),
+			hmacKey: TEST_BACKUP_HMAC_KEY
+		});
+		expect(result.manifest.schemaVersion).toBe(7);
+		rewriteManifest(result, manifest => {
+			manifest.schemaVersion = 6;
+		});
+		const targetPath = join(directory, "restored-legacy-v6.sqlite");
+		const restored = restoreLocalDatabase({
+			backupPath: result.backupPath,
+			manifestPath: result.manifestPath,
+			targetPath,
+			hmacKey: TEST_BACKUP_HMAC_KEY
+		});
+		expect(restored.schemaVersion).toBe(7);
+		expect(restored.tables).toContain("billing_webhook_events");
+		expect(inspectSqliteDatabase(targetPath).tables).toContain("billing_webhook_events");
+	});
+
+	it("restores a current schema v7 backup", () => {
+		const directory = tempDirectory();
+		const sourcePath = createSeededDatabase(directory);
+		const result = backupLocalDatabase({
+			sourcePath,
+			outputDirectory: join(directory, "backups"),
+			hmacKey: TEST_BACKUP_HMAC_KEY
+		});
+		const targetPath = join(directory, "restored-v7.sqlite");
+		const restored = restoreLocalDatabase({
+			backupPath: result.backupPath,
+			manifestPath: result.manifestPath,
+			targetPath,
+			hmacKey: TEST_BACKUP_HMAC_KEY
+		});
+		expect(restored.schemaVersion).toBe(7);
+		expect(restored.tables).toContain("billing_webhook_events");
+	});
+
+	it("rejects backups with unknown tables", () => {
+		const directory = tempDirectory();
+		const sourcePath = createSeededDatabase(directory);
+		const result = backupLocalDatabase({
+			sourcePath,
+			outputDirectory: join(directory, "backups"),
+			hmacKey: TEST_BACKUP_HMAC_KEY
+		});
+		rewriteManifest(result, manifest => {
+			(manifest.tables as string[]).push("unexpected_table");
+		});
+		const targetPath = join(directory, "restore-unknown.sqlite");
+		expect(() => restoreLocalDatabase({
+			backupPath: result.backupPath,
+			manifestPath: result.manifestPath,
+			targetPath,
+			hmacKey: TEST_BACKUP_HMAC_KEY
+		})).toThrow(/unrecognized/i);
+		expect(existsSync(targetPath)).toBe(false);
+	});
+
+	it("rejects backups with missing required tables", () => {
+		const directory = tempDirectory();
+		const sourcePath = createSeededDatabase(directory);
+		const result = backupLocalDatabase({
+			sourcePath,
+			outputDirectory: join(directory, "backups"),
+			hmacKey: TEST_BACKUP_HMAC_KEY
+		});
+		rewriteManifest(result, manifest => {
+			manifest.tables = (manifest.tables as string[]).filter(table => table !== "billing_webhook_events");
+			manifest.schemaVersion = 7;
+		});
+		const targetPath = join(directory, "restore-missing.sqlite");
+		expect(() => restoreLocalDatabase({
+			backupPath: result.backupPath,
+			manifestPath: result.manifestPath,
+			targetPath,
+			hmacKey: TEST_BACKUP_HMAC_KEY
+		})).toThrow(/missing required table/i);
+		expect(existsSync(targetPath)).toBe(false);
+	});
+
+	it("rejects manifest and schema version mismatches", () => {
+		const directory = tempDirectory();
+		const sourcePath = createSeededDatabase(directory);
+		const result = backupLocalDatabase({
+			sourcePath,
+			outputDirectory: join(directory, "backups"),
+			hmacKey: TEST_BACKUP_HMAC_KEY
+		});
+		rewriteManifest(result, manifest => {
+			manifest.schemaVersion = 5;
+		});
+		const targetPath = join(directory, "restore-mismatch.sqlite");
+		expect(() => restoreLocalDatabase({
+			backupPath: result.backupPath,
+			manifestPath: result.manifestPath,
+			targetPath,
+			hmacKey: TEST_BACKUP_HMAC_KEY
+		})).toThrow(/incompatible table|schema version/i);
+		expect(existsSync(targetPath)).toBe(false);
+	});
+
+	it("rejects tampered legacy v6 manifests", () => {
+		const directory = tempDirectory();
+		const sourcePath = createSeededDatabase(directory);
+		const result = backupLocalDatabase({
+			sourcePath,
+			outputDirectory: join(directory, "backups"),
+			hmacKey: TEST_BACKUP_HMAC_KEY
+		});
+		rewriteManifest(result, manifest => {
+			manifest.schemaVersion = 6;
+		});
+		const tamperedManifestPath = join(directory, "tampered-legacy.manifest.json");
+		const tamperedManifest = JSON.parse(readFileSync(result.manifestPath, "utf8")) as Record<string, unknown>;
+		tamperedManifest.schemaVersion = 7;
+		writeFileSync(tamperedManifestPath, JSON.stringify(tamperedManifest));
+		const targetPath = join(directory, "restore-tampered-legacy.sqlite");
+		expect(() => restoreLocalDatabase({
+			backupPath: result.backupPath,
+			manifestPath: tamperedManifestPath,
+			targetPath,
+			hmacKey: TEST_BACKUP_HMAC_KEY
+		})).toThrow(/HMAC/i);
+		expect(existsSync(targetPath)).toBe(false);
 	});
 });

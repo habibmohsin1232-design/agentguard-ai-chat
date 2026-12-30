@@ -23,6 +23,8 @@ AgentGuard Global is a Cloudflare Workers platform for read-only AI-agent securi
 - Read-only assessments with retention, export, deletion, and deterministic rule results.
 - Append-only organization audit log with pagination and export. Signed audit archives with SHA-256 digest, HMAC-SHA256 signature, 500-event/512 KiB limits, unique windows, overlap trigger, and append-only triggers.
 - Persistent per-user/per-organization chat with configurable retention.
+- Organization-controlled chat auditing, disabled by default, with administrator access requiring a recorded reason.
+- Verified Stripe billing webhook receiver with idempotency tracking and contract provisioning.
 - Provider-neutral security alerts with static allowlisted payloads and a configured HTTPS webhook.
 - Local/test backup and restore with mode-0600 backup and manifest files, HMAC-signed manifests, atomic writes, SHA-256 checks, integrity checks, foreign-key checks, schema validation, and restore re-verification.
 - Offline staging readiness checks for D1, preview database rejection, Workers AI binding and adapter, cookies/HSTS, email/origin, enterprise secrets, AI Gateway URL, and migration files/tracking.
@@ -30,7 +32,7 @@ AgentGuard Global is a Cloudflare Workers platform for read-only AI-agent securi
 
 ## External requirements and configuration
 
-Required for production: a real D1 database binding (`DB`), Workers AI binding (`AI`), canonical HTTPS `APP_ORIGIN`, `PUBLIC_APP_URL` when used, `EMAIL_FROM`, `EMAIL_API_KEY` for email, and Worker secrets `CREDENTIAL_ENCRYPTION_KEY` (32 bytes, base64/base64url) and `AUDIT_ARCHIVE_HMAC_KEY` (at least 32 characters). Optional: `AI_GATEWAY_URL`, `AI_GATEWAY_TOKEN`, `SECURITY_ALERT_WEBHOOK_URL`, `SECURITY_ALERT_WEBHOOK_TOKEN`, `CHAT_RETENTION_DAYS`, `AUDIT_ARCHIVE_AFTER_DAYS`. Local backup/restore uses `BACKUP_HMAC_KEY` or `--hmac-key-file`.
+Required for production: a real D1 database binding (`DB`), Workers AI binding (`AI`), canonical HTTPS `APP_ORIGIN`, `PUBLIC_APP_URL` when used, `EMAIL_FROM`, `EMAIL_API_KEY` for email, and Worker secrets `CREDENTIAL_ENCRYPTION_KEY` (32 bytes, base64/base64url) and `AUDIT_ARCHIVE_HMAC_KEY` (at least 32 characters). Optional: `AI_GATEWAY_URL`, `AI_GATEWAY_TOKEN`, `SECURITY_ALERT_WEBHOOK_URL`, `SECURITY_ALERT_WEBHOOK_TOKEN`, `CHAT_RETENTION_DAYS`, `AUDIT_ARCHIVE_AFTER_DAYS`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_ENTERPRISE_PILOT`, `STRIPE_PRICE_ENTERPRISE_STANDARD`, `STRIPE_PRICE_ENTERPRISE_PLUS`. Local backup/restore uses `BACKUP_HMAC_KEY` or `--hmac-key-file`.
 
 OIDC SSO, SCIM, API keys, MFA, SIEM configuration, and continuous AI agent security monitoring are managed in the application and stored in D1. Secrets are encrypted with `CREDENTIAL_ENCRYPTION_KEY`; plaintext tokens are returned only once at creation or rotation. Monitoring uses per-asset `agm_` ingest credentials (`POST /api/monitoring/ingest`), redacts evidence, runs the read-only assessment engine in memory, and stores no raw configuration.
 
@@ -44,6 +46,7 @@ Production D1 backup, point-in-time restore, live OIDC provider setup, live SIEM
 - `migrations/0004_enterprise.sql`: ownership guard, user MFA, OIDC SSO tables, API keys, SCIM tokens/identities, security-event outbox, SIEM webhooks, audit archive HMAC column and unique/overlap protections.
 - `migrations/0005_monitoring.sql`: organization-scoped monitoring assets and hashed ingest credentials, sanitized observations, deduplicated incidents, incident history, and monitoring retention.
 - `migrations/0006_enterprise_identity_contracts.sql`: SAML 2.0 SSO configuration, durable SAML request and replay cache, SCIM 2.0 Groups and membership, enterprise contracts, immutable usage events, and database-level seat, asset, assessment, and observation entitlement triggers.
+- `migrations/0007_admin_chat_audit_billing.sql`: organization-controlled chat auditing (disabled by default) and billing webhook idempotency tracking.
 
 Do not edit an already-applied migration. Do not apply migrations to a live database without explicit approval.
 

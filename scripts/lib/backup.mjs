@@ -63,9 +63,14 @@ const ENTERPRISE_IDENTITY_CONTRACT_TABLES = [
 	"organization_contracts",
 	"organization_usage_events"
 ];
+const ADMIN_CHAT_AUDIT_BILLING_TABLES = [
+	"billing_webhook_events"
+];
 const REQUIRED_TABLES = [...CORE_TABLES, ...ENTERPRISE_TABLES];
 const VERSION_5_TABLES = [...REQUIRED_TABLES, ...MONITORING_TABLES];
 const VERSION_6_TABLES = [...VERSION_5_TABLES, ...ENTERPRISE_IDENTITY_CONTRACT_TABLES];
+const VERSION_7_TABLES = [...VERSION_6_TABLES, ...ADMIN_CHAT_AUDIT_BILLING_TABLES];
+const RECOGNIZED_TABLES = new Set(VERSION_7_TABLES);
 
 function assertLocalPath(value, label) {
 	if (typeof value !== "string" || !value.trim()) throw new Error(`${label} path is required`);
@@ -82,6 +87,8 @@ function sha256File(path) {
 }
 
 function schemaVersionForTables(tables) {
+	if (!Array.isArray(tables) || tables.some(table => !RECOGNIZED_TABLES.has(table))) return 0;
+	if (ADMIN_CHAT_AUDIT_BILLING_TABLES.every(table => tables.includes(table))) return 7;
 	if (ENTERPRISE_IDENTITY_CONTRACT_TABLES.every(table => tables.includes(table))) return 6;
 	if (MONITORING_TABLES.every(table => tables.includes(table))) return 5;
 	if (ENTERPRISE_TABLES.every(table => tables.includes(table))) return 4;
@@ -91,7 +98,32 @@ function schemaVersionForTables(tables) {
 	return 0;
 }
 
+function isLegacyV6WithBillingTables(tables) {
+	const unique = new Set(tables);
+	return unique.size === VERSION_7_TABLES.length && VERSION_7_TABLES.every(table => unique.has(table));
+}
+
+function assertRecognizedTables(tables, label) {
+	for (const table of tables) {
+		if (!RECOGNIZED_TABLES.has(table)) {
+			throw new Error(`${label} contains unrecognized table: ${table}`);
+		}
+	}
+}
+
+function allowedTablesForVersion(version) {
+	if (version === 7) return VERSION_7_TABLES;
+	if (version === 6) return VERSION_7_TABLES;
+	if (version === 5) return VERSION_5_TABLES;
+	if (version === 4) return REQUIRED_TABLES;
+	if (version === 3) return CORE_TABLES;
+	if (version === 2) return CORE_TABLES.filter(table => table !== "audit_archives");
+	if (version === 1) return ["users", "organizations", "organization_members", "audit_logs", "sessions", "password_resets", "invitations", "assessments", "rate_limits"];
+	return [];
+}
+
 function requiredTablesForVersion(version) {
+	if (version === 7) return VERSION_7_TABLES;
 	if (version === 6) return VERSION_6_TABLES;
 	if (version === 5) return VERSION_5_TABLES;
 	if (version === 4) return REQUIRED_TABLES;
@@ -232,8 +264,14 @@ function validateManifestShape(manifest) {
 	if (typeof manifest.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(manifest.sha256)) throw new Error("Backup manifest checksum is invalid");
 	if (manifest.integrity !== "ok") throw new Error("Backup manifest integrity status is invalid");
 	if (manifest.foreignKeyViolations !== 0) throw new Error("Backup manifest reports foreign-key violations");
-	if (!Number.isInteger(manifest.schemaVersion) || manifest.schemaVersion < 1 || manifest.schemaVersion > 6) throw new Error("Backup manifest schema version is invalid");
+	if (!Number.isInteger(manifest.schemaVersion) || manifest.schemaVersion < 1 || manifest.schemaVersion > 7) throw new Error("Backup manifest schema version is invalid");
 	if (!Array.isArray(manifest.tables) || !manifest.tables.every(table => typeof table === "string")) throw new Error("Backup manifest table list is invalid");
+	if (new Set(manifest.tables).size !== manifest.tables.length) throw new Error("Backup manifest table list is invalid");
+	assertRecognizedTables(manifest.tables, "Backup manifest");
+	const allowedTables = new Set(allowedTablesForVersion(manifest.schemaVersion));
+	for (const table of manifest.tables) {
+		if (!allowedTables.has(table)) throw new Error(`Backup manifest contains incompatible table for schema version ${manifest.schemaVersion}: ${table}`);
+	}
 	if (!manifest.rowCounts || typeof manifest.rowCounts !== "object" || Array.isArray(manifest.rowCounts)) throw new Error("Backup manifest row counts are invalid");
 	for (const [table, count] of Object.entries(manifest.rowCounts)) {
 		if (typeof table !== "string" || !table || !Number.isInteger(count) || count < 0) throw new Error("Backup manifest row counts are invalid");
@@ -242,12 +280,26 @@ function validateManifestShape(manifest) {
 	for (const table of required) {
 		if (!manifest.tables.includes(table)) throw new Error(`Backup manifest is missing required table: ${table}`);
 	}
+	// Legacy v6 backups may contain the v7 billing table if they were created
+	// after migration 0007 by an older backup script. Accept only the exact v7
+	// table set in that case; any other mismatch is rejected.
+	if (manifest.schemaVersion === 6 && manifest.tables.some(table => ADMIN_CHAT_AUDIT_BILLING_TABLES.includes(table))) {
+		if (!isLegacyV6WithBillingTables(manifest.tables)) {
+			throw new Error("Backup manifest schema version does not match its tables");
+		}
+	}
 }
 
 function assertInspectionMatches(inspection, manifest) {
 	if (inspection.integrity !== "ok") throw new Error("Backup database integrity check failed");
 	if (inspection.foreignKeyViolations !== 0) throw new Error("Backup database foreign-key check failed");
-	if (inspection.schemaVersion !== manifest.schemaVersion) throw new Error("Backup schema version does not match the manifest");
+	assertRecognizedTables(inspection.tables, "Backup database");
+	const legacyV6 = manifest.schemaVersion === 6
+		&& inspection.schemaVersion === 7
+		&& isLegacyV6WithBillingTables(inspection.tables);
+	if (inspection.schemaVersion !== manifest.schemaVersion && !legacyV6) {
+		throw new Error("Backup schema version does not match the manifest");
+	}
 	if (JSON.stringify(inspection.tables) !== JSON.stringify([...manifest.tables].sort())) {
 		throw new Error("Backup table list does not match the manifest");
 	}

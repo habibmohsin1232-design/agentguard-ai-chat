@@ -10,6 +10,7 @@ This is a technical summary, not legal advice. Production operators must review 
 - Audit data: organization ID, actor reference, event type, bounded metadata, and timestamp. Audit logs are append-only. Archives contain copies of older events, the window, SHA-256 digest, HMAC-SHA256 signature, and creator reference.
 - Chat history: for users with `chat:use`, conversation title, timestamps, expiry, and message content, scoped to the owning user and organization. Organization-controlled chat auditing is disabled by default; when enabled, authorized administrators can access it only with a recorded reason.
 - Enterprise configuration: OIDC provider settings with encrypted client secret, SCIM token metadata with hashed tokens, API key metadata with hashed tokens, SIEM webhook URL with encrypted signing secret, and security-event outbox metadata. Outbox rows contain event type, organization/actor references, timestamps, attempt counts, and sanitized error codes; they never contain request bodies, emails, tokens, or audit metadata payloads.
+- Billing webhook events: provider, event ID, event type, organization reference, received/processed timestamps, status, and payload hash for idempotency. No payment card or customer payment data is stored.
 - Rate-limit data: hashed key, time window, counter, and expiry.
 
 ## Retention and cleanup
@@ -34,4 +35,4 @@ This is a technical summary, not legal advice. Production operators must review 
 - Resend processes email addresses and email content if configured.
 - Optional security alert and SIEM webhooks receive sanitized event metadata. SIEM payloads contain event type, severity, timestamp, event ID, and organization ID, with secret redaction and no audit metadata. Without configuration, alerts are skipped and outbox events are marked skipped.
 - OIDC identity providers receive authentication requests and return identity claims if an organization configures SSO. Client secrets are encrypted at rest.
-- No analytics, advertising, or billing integration is included.
+- No analytics or advertising integration is included. A verified Stripe billing webhook receiver with idempotency tracking is available for enterprise contract provisioning when configured.
