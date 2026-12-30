@@ -49,7 +49,7 @@ npm run restore:local -- --backup ./backups/<file>.sqlite --manifest ./backups/<
 Use `--hmac-key-file <path>` instead of the environment variable when preferred. The key is never written to the manifest or output.
 
 - Backup runs `PRAGMA integrity_check` and `PRAGMA foreign_key_check` on source and copy, compares table names and row counts, creates files with mode `0600`, signs the manifest with HMAC-SHA256, fsyncs, and renames atomically.
-- Format is `agentguard-local-backup-v2` with `hmacAlgorithm: "HMAC-SHA256"`. Schema version 5 requires all enterprise and monitoring tables.
+- Format is `agentguard-local-backup-v2` with `hmacAlgorithm: "HMAC-SHA256"`. Schema version 6 requires all enterprise, monitoring, SAML, SCIM Groups, contract, and usage tables.
 - Restore verifies the manifest shape and HMAC first, then file size, SHA-256, SQLite integrity, foreign keys, schema version, table list, and row counts. It copies to a mode-0600 temporary file, re-verifies, and atomically replaces the target. Existing targets require `--force`.
 
 ## Production backup and recovery requirements
@@ -89,6 +89,6 @@ The script is static and offline. `ready: true` means all offline checks pass; `
 
 - Production D1 backup/restore is not implemented in this repository.
 - OIDC provider interoperability depends on the provider's discovery document, JWKS, and verified email claims.
-- SCIM Groups, bulk operations, and password change are not implemented. SCIM cannot remove or deactivate an owner.
+- SCIM bulk operations are not implemented. SCIM cannot remove or deactivate an owner. Password change is implemented.
 - Audit logs and archives have no deletion workflow.
 - Local tests and checks do not replace staging verification against Cloudflare services.

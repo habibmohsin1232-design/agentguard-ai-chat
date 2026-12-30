@@ -194,15 +194,30 @@ BEGIN
   SELECT RAISE(ABORT, 'entitlement_limit_exceeded');
 END;
 
-CREATE TRIGGER monitoring_assets_entitlement
+CREATE TRIGGER monitoring_assets_contract_active
 BEFORE INSERT ON monitoring_assets
 WHEN EXISTS (
   SELECT 1 FROM organization_contracts c
   WHERE c.organization_id = NEW.organization_id
     AND (
       c.status != 'active'
-      OR (SELECT COUNT(*) FROM monitoring_assets a WHERE a.organization_id = NEW.organization_id) >= c.asset_limit
+      OR NEW.created_at < c.effective_from
+      OR (c.effective_until IS NOT NULL AND NEW.created_at > c.effective_until)
     )
+)
+BEGIN
+  SELECT RAISE(ABORT, 'contract_not_active');
+END;
+
+CREATE TRIGGER monitoring_assets_asset_limit
+BEFORE INSERT ON monitoring_assets
+WHEN EXISTS (
+  SELECT 1 FROM organization_contracts c
+  WHERE c.organization_id = NEW.organization_id
+    AND c.status = 'active'
+    AND NEW.created_at >= c.effective_from
+    AND (c.effective_until IS NULL OR NEW.created_at <= c.effective_until)
+    AND (SELECT COUNT(*) FROM monitoring_assets a WHERE a.organization_id = NEW.organization_id) >= c.asset_limit
 )
 BEGIN
   SELECT RAISE(ABORT, 'entitlement_limit_exceeded');

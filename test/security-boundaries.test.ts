@@ -282,7 +282,9 @@ describe("audit archive HMAC verification", () => {
 			const expected = await computeAuditArchiveHmac(signatureInput, TEST_AUDIT_ARCHIVE_HMAC_KEY);
 			expect(expected).toBe(archive.hmac_sha256);
 			expect(await verifyAuditArchiveHmac(signatureInput, TEST_AUDIT_ARCHIVE_HMAC_KEY, archive.hmac_sha256)).toBe(true);
-			expect(await verifyAuditArchiveHmac(signatureInput, TEST_AUDIT_ARCHIVE_HMAC_KEY, `${archive.hmac_sha256.slice(0, -1)}A`)).toBe(false);
+			const tamperedSignature = archive.hmac_sha256.slice(0, -1) + (archive.hmac_sha256.endsWith("A") ? "B" : "A");
+			expect(tamperedSignature).not.toBe(archive.hmac_sha256);
+			expect(await verifyAuditArchiveHmac(signatureInput, TEST_AUDIT_ARCHIVE_HMAC_KEY, tamperedSignature)).toBe(false);
 			expect(await verifyAuditArchiveHmac(signatureInput, "different-test-key-with-enough-length-123456", archive.hmac_sha256)).toBe(false);
 			expect(await verifyAuditArchiveHmac({ ...signatureInput, digest: "tampered-digest" }, TEST_AUDIT_ARCHIVE_HMAC_KEY, archive.hmac_sha256)).toBe(false);
 			expect(await verifyAuditArchiveHmac(signatureInput, TEST_AUDIT_ARCHIVE_HMAC_KEY, null)).toBe(false);

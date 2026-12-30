@@ -7,7 +7,8 @@ const MIGRATION_0002 = readFileSync("migrations/0002_governance.sql", "utf8");
 const MIGRATION_0003 = readFileSync("migrations/0003_operations.sql", "utf8");
 const MIGRATION_0004 = readFileSync("migrations/0004_enterprise.sql", "utf8");
 const MIGRATION_0005 = readFileSync("migrations/0005_monitoring.sql", "utf8");
-const ALL_MIGRATIONS = [MIGRATION_0001, MIGRATION_0002, MIGRATION_0003, MIGRATION_0004, MIGRATION_0005];
+const MIGRATION_0006 = readFileSync("migrations/0006_enterprise_identity_contracts.sql", "utf8");
+const ALL_MIGRATIONS = [MIGRATION_0001, MIGRATION_0002, MIGRATION_0003, MIGRATION_0004, MIGRATION_0005, MIGRATION_0006];
 
 function createDatabase(apply: string[] = [MIGRATION_0001]) {
 	const db = new DatabaseSync(":memory:");
@@ -401,6 +402,149 @@ describe("migration 0004 enterprise and 0005 monitoring upgrades", () => {
 			db.prepare("INSERT INTO monitoring_incident_history (id, organization_id, incident_id, actor_user_id, action, note, created_at) VALUES ('mh1', 'o1', 'inc-1', 'u1', 'opened', 'Initial finding', ?)").run(now);
 			expect(() => db.prepare("UPDATE organizations SET monitoring_retention_days = 0 WHERE id = 'o1'").run()).toThrow();
 			expect(() => db.prepare("UPDATE organizations SET monitoring_retention_days = 3651 WHERE id = 'o1'").run()).toThrow();
+			expect(integrity(db)).toBe("ok");
+			expect(foreignKeyViolations(db)).toEqual([]);
+		} finally {
+			db.close();
+		}
+	});
+});
+
+describe("migration 0006 enterprise identity and contracts", () => {
+	it("upgrades realistic 0001 data through 0006 without data loss", () => {
+		const db = createDatabase();
+		try {
+			seedRealisticData(db);
+			const beforeUsers = rows(db, "users", "id, email, display_name, password_hash, created_at");
+			const beforeOrganizations = rows(db, "organizations", "id, name, created_at");
+			const beforeMembers = rows(db, "organization_members", "organization_id, user_id, role, joined_at", "organization_id, user_id");
+			const beforeAssessments = rows(db, "assessments", "id, organization_id, created_by, outcome, severity, findings_json, rule_version, created_at");
+			const beforeAudit = rows(db, "audit_logs", "id, organization_id, actor_user_id, event_type, metadata_json, created_at");
+
+			db.exec(MIGRATION_0002);
+			db.exec(MIGRATION_0003);
+			db.exec(MIGRATION_0004);
+			db.exec(MIGRATION_0005);
+			db.exec(MIGRATION_0006);
+			db.exec("PRAGMA foreign_keys = ON;");
+
+			expect(rows(db, "users", "id, email, display_name, password_hash, created_at")).toEqual(beforeUsers);
+			expect(rows(db, "organizations", "id, name, created_at")).toEqual(beforeOrganizations);
+			expect(rows(db, "organization_members", "organization_id, user_id, role, joined_at", "organization_id, user_id")).toEqual(beforeMembers);
+			expect(rows(db, "assessments", "id, organization_id, created_by, outcome, severity, findings_json, rule_version, created_at")).toEqual(beforeAssessments);
+			expect(rows(db, "audit_logs", "id, organization_id, actor_user_id, event_type, metadata_json, created_at")).toEqual(beforeAudit);
+
+			expect(tableNames(db)).toEqual(expect.arrayContaining([
+				"organization_saml_configs",
+				"saml_login_states",
+				"saml_cache",
+				"scim_groups",
+				"scim_group_members",
+				"organization_contracts",
+				"organization_usage_events"
+			]));
+			expect(columnNames(db, "sso_identities")).toEqual(expect.arrayContaining(["disabled_at"]));
+			expect(triggerNames(db)).toEqual(expect.arrayContaining([
+				"organization_usage_events_contract_active",
+				"organization_usage_events_assessment_limit",
+				"organization_usage_events_observation_limit",
+				"organization_members_contract_active",
+				"organization_members_seat_limit",
+				"monitoring_assets_contract_active",
+				"monitoring_assets_asset_limit"
+			]));
+			expect(integrity(db)).toBe("ok");
+			expect(foreignKeyViolations(db)).toEqual([]);
+		} finally {
+			db.close();
+		}
+	});
+
+	it("enforces 0006 SAML, SCIM Groups, contracts, usage limits, and triggers", () => {
+		const db = createDatabase(ALL_MIGRATIONS);
+		try {
+			seedRealisticData(db);
+			const now = 1_800_000_000;
+
+			// SAML configuration and durable cache uniqueness.
+			db.prepare("INSERT INTO organization_saml_configs (organization_id, provider_name, idp_entity_id, sso_url, idp_certificate, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+				.run("o1", "Test IdP", "https://idp.example.test", "https://idp.example.test/sso", "A".repeat(100), "u1", now, now);
+			expect(() => db.prepare("INSERT INTO organization_saml_configs (organization_id, provider_name, idp_entity_id, sso_url, idp_certificate, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+				.run("o1", "Duplicate", "https://idp.example.test", "https://idp.example.test/sso", "B".repeat(100), "u1", now, now)).toThrow();
+			db.prepare("INSERT INTO saml_login_states (id, organization_id, relay_state_hash, browser_hash, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)")
+				.run("sls1", "o1", "relay-hash-1", "browser-hash", now, now + 600);
+			expect(() => db.prepare("INSERT INTO saml_login_states (id, organization_id, relay_state_hash, browser_hash, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)")
+				.run("sls2", "o1", "relay-hash-1", "browser-hash-2", now, now + 600)).toThrow();
+			db.prepare("INSERT INTO saml_cache (organization_id, cache_key, value, created_at, expires_at) VALUES (?, ?, ?, ?, ?)")
+				.run("o1", "cache-key-1", "value", now, now + 1000);
+			expect(() => db.prepare("INSERT INTO saml_cache (organization_id, cache_key, value, created_at, expires_at) VALUES (?, ?, ?, ?, ?)")
+				.run("o1", "cache-key-1", "value-2", now, now + 1000)).toThrow();
+
+			// SCIM Groups and membership constraints.
+			db.prepare("INSERT INTO scim_identities (organization_id, user_id, external_id, user_name, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
+				.run("o1", "u2", "ext-group-user", "analyst@example.test", now, now);
+			db.prepare("INSERT INTO scim_groups (organization_id, group_id, external_id, display_name, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
+				.run("o1", "group-1", "ext-group-1", "Security Ops", now, now);
+			expect(() => db.prepare("INSERT INTO scim_groups (organization_id, group_id, external_id, display_name, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
+				.run("o1", "group-2", "ext-group-2", "Security Ops", now, now)).toThrow();
+			expect(() => db.prepare("INSERT INTO scim_groups (organization_id, group_id, external_id, display_name, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
+				.run("o1", "group-3", "ext-group-1", "Another Group", now, now)).toThrow();
+			db.prepare("INSERT INTO scim_group_members (organization_id, group_id, user_id, created_at) VALUES (?, ?, ?, ?)")
+				.run("o1", "group-1", "u2", now);
+			expect(() => db.prepare("INSERT INTO scim_group_members (organization_id, group_id, user_id, created_at) VALUES (?, ?, ?, ?)")
+				.run("o1", "group-1", "u999", now)).toThrow();
+			expect(() => db.prepare("INSERT INTO scim_group_members (organization_id, group_id, user_id, created_at) VALUES (?, ?, ?, ?)")
+				.run("o1", "missing-group", "u2", now)).toThrow();
+
+			// Contract plan validation.
+			expect(() => db.prepare("INSERT INTO organization_contracts (organization_id, contract_reference, plan_code, status, seat_limit, asset_limit, assessment_monthly_limit, observation_monthly_limit, effective_from, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+				.run("o1", "ENT-1", "free", "active", 5, 5, 5, 5, now, now, now)).toThrow();
+			db.prepare("INSERT INTO organization_contracts (organization_id, contract_reference, plan_code, status, seat_limit, asset_limit, assessment_monthly_limit, observation_monthly_limit, effective_from, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+				.run("o1", "ENT-1", "enterprise_standard", "active", 2, 1, 1, 1, now - 1000, now, now);
+
+			// Usage assessment limit trigger.
+			db.prepare("INSERT INTO organization_usage_events (id, organization_id, metric, quantity, source_id, period_start, occurred_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+				.run("ue1", "o1", "assessments", 1, "src-1", now, now);
+			expect(() => db.prepare("INSERT INTO organization_usage_events (id, organization_id, metric, quantity, source_id, period_start, occurred_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+				.run("ue2", "o1", "assessments", 1, "src-2", now, now)).toThrow(/entitlement_limit_exceeded/);
+			expect(() => db.prepare("INSERT INTO organization_usage_events (id, organization_id, metric, quantity, source_id, period_start, occurred_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+				.run("ue3", "o1", "assessments", 1, "src-1", now, now)).toThrow();
+
+			// Contract status trigger.
+			db.prepare("UPDATE organization_contracts SET status = 'suspended' WHERE organization_id = 'o1'").run();
+			expect(() => db.prepare("INSERT INTO organization_usage_events (id, organization_id, metric, quantity, source_id, period_start, occurred_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+				.run("ue4", "o1", "monitoring_observations", 1, "src-3", now, now)).toThrow(/contract_not_active/);
+			db.prepare("UPDATE organization_contracts SET status = 'active' WHERE organization_id = 'o1'").run();
+
+			// Seat limit trigger.
+			db.prepare("DELETE FROM organization_contracts WHERE organization_id = 'o1'").run();
+			db.prepare("INSERT INTO organization_contracts (organization_id, contract_reference, plan_code, status, seat_limit, asset_limit, assessment_monthly_limit, observation_monthly_limit, effective_from, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+				.run("o1", "ENT-2", "enterprise_standard", "active", 2, 1, 1, 1, now - 1000, now, now);
+			db.prepare("INSERT INTO users (id, email, display_name, password_hash, created_at) VALUES (?, ?, ?, ?, ?)")
+				.run("u-seat", "seat@example.test", "Seat User", "hash", now);
+			expect(() => db.prepare("INSERT INTO organization_members (organization_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)")
+				.run("o1", "u-seat", "viewer", now)).toThrow(/entitlement_limit_exceeded/);
+
+			// Contract status blocks seats.
+			db.prepare("UPDATE organization_contracts SET status = 'expired' WHERE organization_id = 'o1'").run();
+			db.prepare("INSERT INTO users (id, email, display_name, password_hash, created_at) VALUES (?, ?, ?, ?, ?)")
+				.run("u-seat2", "seat2@example.test", "Seat User 2", "hash", now);
+			expect(() => db.prepare("INSERT INTO organization_members (organization_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)")
+				.run("o1", "u-seat2", "viewer", now)).toThrow(/contract_not_active/);
+			db.prepare("UPDATE organization_contracts SET status = 'active' WHERE organization_id = 'o1'").run();
+
+			// Asset limit and contract status triggers.
+			db.prepare("DELETE FROM organization_contracts WHERE organization_id = 'o1'").run();
+			db.prepare("INSERT INTO organization_contracts (organization_id, contract_reference, plan_code, status, seat_limit, asset_limit, assessment_monthly_limit, observation_monthly_limit, effective_from, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+				.run("o1", "ENT-3", "enterprise_standard", "active", 10, 1, 1, 1, now - 1000, now, now);
+			db.prepare("INSERT INTO monitoring_assets (id, organization_id, name, asset_type, ingest_token_prefix, ingest_token_hash, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+				.run("asset-1", "o1", "Agent One", "ai_agent", "prefix", "hash", "u1", now, now);
+			expect(() => db.prepare("INSERT INTO monitoring_assets (id, organization_id, name, asset_type, ingest_token_prefix, ingest_token_hash, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+				.run("asset-2", "o1", "Agent Two", "ai_agent", "prefix2", "hash2", "u1", now, now)).toThrow(/entitlement_limit_exceeded/);
+			db.prepare("UPDATE organization_contracts SET status = 'suspended' WHERE organization_id = 'o1'").run();
+			expect(() => db.prepare("INSERT INTO monitoring_assets (id, organization_id, name, asset_type, ingest_token_prefix, ingest_token_hash, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+				.run("asset-3", "o1", "Agent Three", "ai_agent", "prefix3", "hash3", "u1", now, now)).toThrow(/contract_not_active/);
+
 			expect(integrity(db)).toBe("ok");
 			expect(foreignKeyViolations(db)).toEqual([]);
 		} finally {
