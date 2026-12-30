@@ -412,6 +412,79 @@ async function handleScimGroupRequest(request: Request, env: Env, orgId: string,
 	return scimError("Method not allowed", 405);
 }
 
+async function handleScimBulkRequest(request: Request, env: Env, orgId: string, baseUrl: string): Promise<Response> {
+	const input = await readJsonBody(request);
+	if (input instanceof Response) return scimError("Invalid JSON body", 400);
+	if (!Array.isArray(input.Operations) || input.Operations.length === 0) {
+		return scimError("Operations array is required", 400, "invalidSyntax");
+	}
+	if (input.Operations.length > 100) return scimError("Too many bulk operations", 400, "tooMany");
+	const failOnErrors = typeof input.failOnErrors === "number" && Number.isInteger(input.failOnErrors) && input.failOnErrors >= 0
+		? input.failOnErrors
+		: 0;
+	const origin = new URL(request.url).origin;
+	const idMap = new Map<string, string>();
+	const results: Array<Record<string, unknown>> = [];
+	let errors = 0;
+	outer: for (const operation of input.Operations) {
+		if (!isRecord(operation)) {
+			results.push({ method: "POST", status: "400", scimType: "invalidSyntax", detail: "Invalid bulk operation" });
+			errors++;
+			if (failOnErrors && errors >= failOnErrors) break outer;
+			continue;
+		}
+		const method = typeof operation.method === "string" ? operation.method.toUpperCase() : "";
+		if (!["POST", "PUT", "PATCH", "DELETE"].includes(method)) {
+			results.push({ method: operation.method, status: "400", scimType: "invalidSyntax", detail: "Unsupported method" });
+			errors++;
+			if (failOnErrors && errors >= failOnErrors) break outer;
+			continue;
+		}
+		let path = typeof operation.path === "string" ? operation.path.trim() : "";
+		path = path.replace(/\{\{bulkId:([^}]+)\}\}/g, (_, bulkId) => idMap.get(String(bulkId).trim()) ?? "");
+		if (!path.startsWith("/")) path = `/${path}`;
+		if (!/^\/(Users|Groups)(\/[^/]+)?$/.test(path)) {
+			results.push({ method: operation.method, bulkId: operation.bulkId, status: "400", scimType: "invalidPath", detail: "Unsupported bulk path" });
+			errors++;
+			if (failOnErrors && errors >= failOnErrors) break outer;
+			continue;
+		}
+		const opBody = operation.data === undefined ? (operation.value ?? {}) : operation.data;
+		const opRequest = new Request(`${origin}/scim/v2/${encodeURIComponent(orgId)}${path}`, {
+			method,
+			headers: {
+				Authorization: request.headers.get("authorization") ?? "",
+				"Content-Type": "application/json"
+			},
+			body: method === "DELETE" ? undefined : JSON.stringify(isRecord(opBody) ? opBody : {})
+		});
+		const response = await handleScimRequest(opRequest, env, `/scim/v2/${orgId}${path}`);
+		const text = await response.text();
+		let parsed: unknown = null;
+		try { parsed = text ? JSON.parse(text) : null; } catch { parsed = text; }
+		const entry: Record<string, unknown> = {
+			method: operation.method,
+			status: String(response.status)
+		};
+		if (operation.bulkId !== undefined) entry.bulkId = operation.bulkId;
+		const location = response.headers.get("location");
+		if (location) entry.location = location;
+		if (parsed !== null) entry.response = parsed;
+		results.push(entry);
+		if (typeof operation.bulkId === "string" && isRecord(parsed) && typeof parsed.id === "string") {
+			idMap.set(operation.bulkId, parsed.id);
+		}
+		if (response.status >= 400) {
+			errors++;
+			if (failOnErrors && errors >= failOnErrors) break outer;
+		}
+	}
+	return scimJson({ schemas: [BULK_RESPONSE_SCHEMA], Operations: results });
+}
+
+const BULK_REQUEST_SCHEMA = "urn:ietf:params:scim:api:messages:2.0:BulkRequest";
+const BULK_RESPONSE_SCHEMA = "urn:ietf:params:scim:api:messages:2.0:BulkResponse";
+
 export async function handleScimRequest(request: Request, env: Env, pathname: string): Promise<Response> {
 	const parts = pathname.split("/").filter(Boolean);
 	if (parts[0] !== "scim" || parts[1] !== "v2" || !parts[2]) return fail("Not found", 404);
@@ -427,7 +500,7 @@ export async function handleScimRequest(request: Request, env: Env, pathname: st
 		return scimJson({
 			schemas: ["urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig"],
 			patch: { supported: true },
-			bulk: { supported: false, maxOperations: 0, maxPayloadSize: 0 },
+			bulk: { supported: true, maxOperations: 100, maxPayloadSize: 1048576 },
 			filter: { supported: true, maxResults: 200 },
 			changePassword: { supported: false },
 			sort: { supported: false },
@@ -436,6 +509,7 @@ export async function handleScimRequest(request: Request, env: Env, pathname: st
 		});
 	}
 
+	if (resource === "Bulk" && request.method === "POST" && !resourceId) return handleScimBulkRequest(request, env, orgId, baseUrl);
 	if (resource === "Groups") return handleScimGroupRequest(request, env, orgId, resourceId, baseUrl, auth);
 	if (resource !== "Users") return scimError("Resource not found", 404);
 	if (!resourceId && request.method === "GET") {

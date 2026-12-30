@@ -1,0 +1,37 @@
+name: D1 Backup
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: d1 export agentguard-db --remote --output d1-backup.sql
+      - name: Create manifest and checksum
+        run: |
+          sha256sum d1-backup.sql > d1-backup.sql.sha256
+          cat > d1-backup.manifest.json <<EOF
+          {
+            "format": "agentguard-d1-backup-v1",
+            "createdAt": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+            "database": "agentguard-db",
+            "file": "d1-backup.sql",
+            "sha256": "$(sha256sum d1-backup.sql | awk '{print $1}')"
+          }
+          EOF
+      - name: Upload to R2
+        env:
+          R2_BUCKET: ${{ vars.D1_BACKUP_R2_BUCKET }}
+        run: |
+          echo "Configure R2 upload with wrangler r2 object put or an R2-compatible client in this step."
+          echo "Example: npx wrangler r2 object put \"$R2_BUCKET/d1-backups/$(date -u +%Y/%m/%d)/d1-backup.sql\" --file d1-backup.sql"

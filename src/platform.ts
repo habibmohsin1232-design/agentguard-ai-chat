@@ -1093,6 +1093,57 @@ async function deleteAssessment(request: Request, env: Env, orgId: string, asses
 	return json({ ok: true });
 }
 
+async function chatAuditEnabled(env: Env, orgId: string): Promise<boolean> {
+	const row = await env.DB.prepare("SELECT chat_audit_enabled FROM organizations WHERE id = ?").bind(orgId).first<{ chat_audit_enabled: number }>();
+	return row?.chat_audit_enabled === 1;
+}
+
+async function listChatAudit(request: Request, env: Env, orgId: string, session: SessionContext): Promise<Response> {
+	if (!(await chatAuditEnabled(env, orgId))) return fail("Chat auditing is disabled for this organization", 403);
+	const url = new URL(request.url);
+	const reason = asString(url.searchParams.get("reason"), 500);
+	if (!reason) return fail("An access reason is required", 400);
+	const page = paginationValue(url.searchParams.get("page"), 1, 1_000_000);
+	const limit = paginationValue(url.searchParams.get("limit"), 20, 100);
+	if (page === null || limit === null) return fail("Invalid pagination values", 400);
+	const conversations = await env.DB.prepare(
+		"SELECT id, user_id, title, created_at, updated_at, expires_at FROM chat_conversations WHERE organization_id = ? ORDER BY updated_at DESC LIMIT ? OFFSET ?"
+	).bind(orgId, limit, (page - 1) * limit).all<{ id: string; user_id: string; title: string; created_at: number; updated_at: number; expires_at: number }>();
+	const total = await env.DB.prepare("SELECT COUNT(*) AS count FROM chat_conversations WHERE organization_id = ?").bind(orgId).first<{ count: number }>();
+	const messages = [];
+	for (const conversation of conversations.results) {
+		const rows = await env.DB.prepare(
+			"SELECT id, role, content, created_at FROM chat_messages WHERE conversation_id = ? AND organization_id = ? ORDER BY created_at ASC LIMIT 100"
+		).bind(conversation.id, orgId).all<{ id: string; role: string; content: string; created_at: number }>();
+		messages.push({ conversationId: conversation.id, userId: conversation.user_id, title: conversation.title, messages: rows.results });
+	}
+	await logEvent(env, orgId, session.user.id, "chat.audit_accessed", { reason, page, limit, count: conversations.results.length });
+	return json({ page, limit, total: total?.count ?? 0, conversations: messages });
+}
+
+async function exportChatAudit(request: Request, env: Env, orgId: string, session: SessionContext): Promise<Response> {
+	if (!(await chatAuditEnabled(env, orgId))) return fail("Chat auditing is disabled for this organization", 403);
+	const input = await bodyJson(request);
+	if (input instanceof Response) return input;
+	const reason = asString(input.reason, 500);
+	if (!reason) return fail("An access reason is required", 400);
+	const rows = await env.DB.prepare(
+		"SELECT c.id AS conversation_id, c.user_id, m.id, m.role, m.content, m.created_at FROM chat_conversations c JOIN chat_messages m ON m.conversation_id = c.id AND m.organization_id = c.organization_id WHERE c.organization_id = ? ORDER BY c.updated_at DESC, m.created_at ASC LIMIT 5000"
+	).bind(orgId).all();
+	await logEvent(env, orgId, session.user.id, "chat.audit_exported", { reason, count: rows.results.length });
+	return json({ product: "AgentGuard Global", organizationId: orgId, exportedAt: new Date().toISOString(), reason, count: rows.results.length, messages: rows.results });
+}
+
+async function updateChatAuditConfig(request: Request, env: Env, orgId: string, session: SessionContext): Promise<Response> {
+	const input = await bodyJson(request);
+	if (input instanceof Response) return input;
+	const enabled = input.enabled;
+	if (typeof enabled !== "boolean") return fail("enabled must be a boolean", 400);
+	await env.DB.prepare("UPDATE organizations SET chat_audit_enabled = ? WHERE id = ?").bind(enabled ? 1 : 0, orgId).run();
+	await logEvent(env, orgId, session.user.id, "chat.audit_config_updated", { enabled });
+	return json({ ok: true, enabled });
+}
+
 async function listAuditLogs(request: Request, env: Env, orgId: string): Promise<Response> {
 	const url = new URL(request.url);
 	const page = paginationValue(url.searchParams.get("page"), 1, 100_000);
@@ -1931,6 +1982,21 @@ async function organizationRoute(request: Request, env: Env, url: URL, parts: st
 		}
 		return fail("Not found", 404);
 	}
+	if (endpoint === "chat" && parts.length === 5 && parts[4] === "audit" && request.method === "GET") {
+		const auth = await requireRole(env, request, orgId, "audit:read");
+		if (auth instanceof Response) return auth;
+		return listChatAudit(request, env, orgId, auth.session);
+	}
+	if (endpoint === "chat" && parts.length === 5 && parts[4] === "audit" && request.method === "POST") {
+		const auth = await requireRole(env, request, orgId, "audit:read");
+		if (auth instanceof Response) return auth;
+		return exportChatAudit(request, env, orgId, auth.session);
+	}
+	if (endpoint === "chat" && parts.length === 5 && parts[4] === "audit-config" && request.method === "PATCH") {
+		const auth = await requireRole(env, request, orgId, "org:manage");
+		if (auth instanceof Response) return auth;
+		return updateChatAuditConfig(request, env, orgId, auth.session);
+	}
 	if (endpoint === "api-keys" && parts.length === 4) {
 		const auth = await requireRole(env, request, orgId, "org:manage");
 		if (auth instanceof Response) return auth;
@@ -2276,6 +2342,50 @@ async function health(request: Request, env: Env): Promise<Response> {
 	}, healthy ? 200 : 503);
 }
 
+async function stripeWebhook(request: Request, env: Env): Promise<Response> {
+	const secret = env.STRIPE_WEBHOOK_SECRET?.trim();
+	if (!secret) return fail("Stripe webhook is not configured", 503);
+	const signature = request.headers.get("stripe-signature");
+	if (!signature) return fail("Missing Stripe signature", 400);
+	const raw = await request.text();
+	const parts = signature.split(",").map(part => part.trim());
+	const timestamp = parts.find(part => part.startsWith("t="))?.slice(2);
+	const v1 = parts.find(part => part.startsWith("v1="))?.slice(3);
+	if (!timestamp || !v1 || !/^\d+$/.test(timestamp)) return fail("Invalid Stripe signature", 400);
+	const age = Math.abs(Math.floor(Date.now() / 1000) - Number(timestamp));
+	if (age > 300) return fail("Stale Stripe signature", 400);
+	const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+	const signed = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`${timestamp}.${raw}`));
+	const expected = [...new Uint8Array(signed)].map(byte => byte.toString(16).padStart(2, "0")).join("");
+	if (expected.length !== v1.length || !constantTimeEqual(new TextEncoder().encode(expected), new TextEncoder().encode(v1))) {
+		return fail("Invalid Stripe signature", 400);
+	}
+	let event: any;
+	try { event = JSON.parse(raw); } catch { return fail("Invalid webhook payload", 400); }
+	if (!event || typeof event.id !== "string" || typeof event.type !== "string") return fail("Invalid Stripe event", 400);
+	const eventId = event.id.slice(0, 255);
+	const eventType = event.type.slice(0, 100);
+	const object = event?.data?.object ?? {};
+	const organizationId = typeof object?.metadata?.organization_id === "string"
+		? object.metadata.organization_id
+		: typeof object?.client_reference_id === "string"
+			? object.client_reference_id
+			: null;
+	const payloadHash = await sha256(raw);
+	try {
+		await env.DB.prepare(
+			"INSERT INTO billing_webhook_events (id, provider, event_id, event_type, organization_id, received_at, payload_hash) VALUES (?, 'stripe', ?, ?, ?, ?, ?)"
+		).bind(crypto.randomUUID(), eventId, eventType, organizationId, nowSeconds(), payloadHash).run();
+	} catch {
+		return json({ received: true, duplicate: true });
+	}
+	await env.DB.prepare("UPDATE billing_webhook_events SET processed_at = ?, status = 'processed' WHERE provider = 'stripe' AND event_id = ?").bind(nowSeconds(), eventId).run();
+	if (organizationId) {
+		await logEvent(env, organizationId, null, "billing.webhook_received", { provider: "stripe", event_type: eventType, event_id: eventId });
+	}
+	return json({ received: true });
+}
+
 export async function handlePlatformRequest(request: Request, env: Env, context?: ExecutionContext): Promise<Response> {
 	const url = new URL(request.url);
 	if (url.pathname.startsWith("/scim/v2/")) {
@@ -2317,6 +2427,7 @@ export async function handlePlatformRequest(request: Request, env: Env, context?
 		if (pathname === "/api/invitations/accept" && request.method === "POST") return acceptInvitation(request, env);
 		if (pathname === "/api/session" && request.method === "GET") return sessionInfo(request, env);
 		if (pathname === "/api/monitoring/ingest" && request.method === "POST") return ingestMonitoringObservation(request, env);
+	if (pathname === "/api/billing/stripe/webhook" && request.method === "POST") return stripeWebhook(request, env);
 		if (pathname === "/api/account/mfa" && request.method === "GET") {
 			const session = await requireSession(request, env);
 			if (session instanceof Response) return session;

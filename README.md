@@ -11,9 +11,9 @@ AgentGuard Global is a Cloudflare Workers platform for read-only AI-agent securi
 - Account security: TOTP MFA with encrypted secrets, one-time recovery codes, replay protection, 15-minute step-up authentication, session listing/revocation, password change, export, and deletion.
 - OIDC SSO with discovery, PKCE S256, single-use state bound to a browser cookie, nonce, JWKS signature verification, exact issuer/audience checks, and verified-email account linking. Client secrets are encrypted at rest.
 - Enterprise API keys with allowlisted scopes, expiry, hashing, rotation, revocation, rate limiting, and audit events.
-- SCIM 2.0 user provisioning (`/scim/v2/:organizationId/Users`) with organization-scoped bearer tokens, hashed storage, pagination, filters, create/read/update/patch/delete, and owner protection.
+- SCIM 2.0 user provisioning (`/scim/v2/:organizationId/Users`) with organization-scoped bearer tokens, hashed storage, pagination, filters, create/read/update/patch/delete, owner protection, and bulk operations.
 - SAML 2.0 SSO with signed assertions, durable request and replay protection, metadata, auto-provisioning, and seat entitlement checks.
-- SCIM 2.0 Groups (`/scim/v2/:organizationId/Groups`) with organization-scoped membership and deprovisioning lifecycle handling.
+- SCIM 2.0 Groups (`/scim/v2/:organizationId/Groups`) with organization-scoped membership, deprovisioning lifecycle handling, and bulk operations.
 - Enterprise contracts with enterprise-only plans, external invoicing, seat/asset/assessment/observation limits, effective dates, status controls, and immutable usage metering enforced by database triggers.
 - Durable security-event outbox with scheduled processing, exponential-backoff retries, dead-letter state, manual retry, and discard.
 - SIEM webhook integration with HTTPS-only SSRF protections, encrypted signing secret, HMAC request signatures, secret redaction, and test delivery.

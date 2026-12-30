@@ -87,8 +87,10 @@ The script is static and offline. `ready: true` means all offline checks pass; `
 
 ## Known limitations
 
-- Production D1 backup/restore is not implemented in this repository.
+- Production D1 backup is provided as a scheduled GitHub Actions workflow that exports D1 and records SHA-256 checksums and a manifest; restore remains an operator-controlled procedure and never overwrites production automatically.
 - OIDC provider interoperability depends on the provider's discovery document, JWKS, and verified email claims.
-- SCIM bulk operations are not implemented. SCIM cannot remove or deactivate an owner. Password change is implemented.
+- SCIM bulk operations are implemented for User and Group resources with operation limits, partial failures, and bulkId handling. SCIM cannot remove or deactivate an owner. Password change is implemented.
+- Organization-controlled chat auditing is implemented and disabled by default; access requires an administrator role and a recorded reason.
+- Stripe billing webhooks can be received and verified when configured; manual enterprise invoicing remains supported.
 - Audit logs and archives have no deletion workflow.
 - Local tests and checks do not replace staging verification against Cloudflare services.

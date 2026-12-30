@@ -179,7 +179,7 @@ Before a real deployment, configure the production D1 binding using its actual d
 
 Current intentional limitations:
 
-- No SCIM bulk operations, billing, or admin-wide chat audit UI. No payment processor is connected; enterprise contracts are administered externally.
+- SCIM bulk operations, organization-controlled chat audit, and a verified Stripe webhook receiver are implemented. Payment processing still depends on operator-configured Stripe secrets; enterprise contracts can still be administered manually.
 - No production D1 database ID is committed and no production migration was applied in this pass.
 - Email delivery requires real Resend configuration; tests mock the provider.
 - MFA, OIDC SSO, SCIM, API keys, SIEM, and AI Gateway require live staging verification with real providers. OIDC requires a provider discovery document, JWKS, and verified email claims.

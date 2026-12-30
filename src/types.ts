@@ -14,6 +14,7 @@ export interface Env {
 	AUDIT_ARCHIVE_HMAC_KEY?: string;
 	AI_GATEWAY_URL?: string;
 	AI_GATEWAY_TOKEN?: string;
+	STRIPE_WEBHOOK_SECRET?: string;
 }
 
 export interface ChatMessage {

@@ -8,7 +8,7 @@ This is a technical summary, not legal advice. Production operators must review 
 - Organization data: organization ID, name, timestamps, assessment and chat retention days, memberships, roles, invitations (email, role, hashed token, expiry/accepted times, inviter reference), and SCIM identity mappings.
 - Assessment data: organization ID, creator reference, outcome, severity, sanitized findings JSON, rule version, and timestamp. Original submitted configuration is analyzed in memory and is not stored.
 - Audit data: organization ID, actor reference, event type, bounded metadata, and timestamp. Audit logs are append-only. Archives contain copies of older events, the window, SHA-256 digest, HMAC-SHA256 signature, and creator reference.
-- Chat history: for users with `chat:use`, conversation title, timestamps, expiry, and message content, scoped to the owning user and organization.
+- Chat history: for users with `chat:use`, conversation title, timestamps, expiry, and message content, scoped to the owning user and organization. Organization-controlled chat auditing is disabled by default; when enabled, authorized administrators can access it only with a recorded reason.
 - Enterprise configuration: OIDC provider settings with encrypted client secret, SCIM token metadata with hashed tokens, API key metadata with hashed tokens, SIEM webhook URL with encrypted signing secret, and security-event outbox metadata. Outbox rows contain event type, organization/actor references, timestamps, attempt counts, and sanitized error codes; they never contain request bodies, emails, tokens, or audit metadata payloads.
 - Rate-limit data: hashed key, time window, counter, and expiry.
 
