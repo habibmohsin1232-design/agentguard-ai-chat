@@ -48,7 +48,24 @@ const ENTERPRISE_TABLES = [
 	"security_event_outbox",
 	"organization_siem_webhooks"
 ];
+const MONITORING_TABLES = [
+	"monitoring_assets",
+	"monitoring_observations",
+	"monitoring_incidents",
+	"monitoring_incident_history"
+];
+const ENTERPRISE_IDENTITY_CONTRACT_TABLES = [
+	"organization_saml_configs",
+	"saml_login_states",
+	"saml_cache",
+	"scim_groups",
+	"scim_group_members",
+	"organization_contracts",
+	"organization_usage_events"
+];
 const REQUIRED_TABLES = [...CORE_TABLES, ...ENTERPRISE_TABLES];
+const VERSION_5_TABLES = [...REQUIRED_TABLES, ...MONITORING_TABLES];
+const VERSION_6_TABLES = [...VERSION_5_TABLES, ...ENTERPRISE_IDENTITY_CONTRACT_TABLES];
 
 function assertLocalPath(value, label) {
 	if (typeof value !== "string" || !value.trim()) throw new Error(`${label} path is required`);
@@ -65,6 +82,8 @@ function sha256File(path) {
 }
 
 function schemaVersionForTables(tables) {
+	if (ENTERPRISE_IDENTITY_CONTRACT_TABLES.every(table => tables.includes(table))) return 6;
+	if (MONITORING_TABLES.every(table => tables.includes(table))) return 5;
 	if (ENTERPRISE_TABLES.every(table => tables.includes(table))) return 4;
 	if (tables.includes("audit_archives")) return 3;
 	if (tables.includes("chat_conversations") && tables.includes("chat_messages")) return 2;
@@ -73,6 +92,8 @@ function schemaVersionForTables(tables) {
 }
 
 function requiredTablesForVersion(version) {
+	if (version === 6) return VERSION_6_TABLES;
+	if (version === 5) return VERSION_5_TABLES;
 	if (version === 4) return REQUIRED_TABLES;
 	if (version === 3) return CORE_TABLES;
 	if (version === 2) return CORE_TABLES.filter(table => table !== "audit_archives");
@@ -211,7 +232,7 @@ function validateManifestShape(manifest) {
 	if (typeof manifest.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(manifest.sha256)) throw new Error("Backup manifest checksum is invalid");
 	if (manifest.integrity !== "ok") throw new Error("Backup manifest integrity status is invalid");
 	if (manifest.foreignKeyViolations !== 0) throw new Error("Backup manifest reports foreign-key violations");
-	if (!Number.isInteger(manifest.schemaVersion) || manifest.schemaVersion < 1 || manifest.schemaVersion > 4) throw new Error("Backup manifest schema version is invalid");
+	if (!Number.isInteger(manifest.schemaVersion) || manifest.schemaVersion < 1 || manifest.schemaVersion > 6) throw new Error("Backup manifest schema version is invalid");
 	if (!Array.isArray(manifest.tables) || !manifest.tables.every(table => typeof table === "string")) throw new Error("Backup manifest table list is invalid");
 	if (!manifest.rowCounts || typeof manifest.rowCounts !== "object" || Array.isArray(manifest.rowCounts)) throw new Error("Backup manifest row counts are invalid");
 	for (const [table, count] of Object.entries(manifest.rowCounts)) {

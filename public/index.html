@@ -11,6 +11,16 @@
     :root{color-scheme:dark;--bg:#07111f;--panel:#0d1b2c;--raised:#102238;--line:#223b52;--text:#e8f1ff;--muted:#9bb0c5;--green:#39e6a0;--blue:#61a9ff;--danger:#ff7777}
     *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:16px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif}button,input,textarea,select{font:inherit}button{border:1px solid transparent;border-radius:8px;padding:.7rem 1rem;background:#18b981;color:#04140e;font-weight:700;cursor:pointer}button:hover{filter:brightness(1.08)}button:disabled{cursor:wait;opacity:.6}button.secondary{background:#173651;color:var(--text);border-color:#31536d}button.danger{background:#54292e;color:#ffe4e4;border-color:#82434a}a{color:var(--blue)}header{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:1rem max(1rem,calc((100vw - 1200px)/2));background:var(--panel);border-bottom:1px solid var(--line)}.brand{margin:0;color:var(--green);font-size:1.35rem;letter-spacing:.04em}.brand small{display:block;color:var(--muted);font-size:.8rem;font-weight:400;letter-spacing:0}.header-actions{display:flex;align-items:center;gap:.6rem}main{width:min(1200px,100%);margin:auto;padding:1.25rem}.grid{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:1rem}.card{grid-column:span 6;min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:1.2rem}.card.full{grid-column:1/-1}.card h2{margin:.1rem 0 .4rem;color:var(--green);font-size:1.15rem}.muted{color:var(--muted)}.stack{display:grid;gap:.75rem}.row{display:flex;align-items:center;gap:.6rem;flex-wrap:wrap}.row>*{flex:1}.row button,.row .fixed{flex:0 0 auto}label{display:grid;gap:.3rem;color:#c5d5e5;font-size:.92rem}input,textarea,select{width:100%;padding:.7rem .8rem;border:1px solid #31506b;border-radius:8px;background:#071522;color:var(--text)}textarea{min-height:190px;resize:vertical;font: .9rem/1.5 ui-monospace,SFMono-Regular,Consolas,monospace}input:focus,textarea:focus,select:focus,button:focus-visible,a:focus-visible{outline:2px solid var(--green);outline-offset:2px}.notice{min-height:1.5rem;color:var(--muted)}.notice.error{color:var(--danger)}.notice.success{color:var(--green)}.list{display:grid;gap:.65rem;margin-top:.8rem}.item{padding:.75rem;background:#081624;border:1px solid #1f3a50;border-radius:8px;overflow-wrap:anywhere}.item h3{margin:0 0 .25rem;font-size:1rem}.item pre{white-space:pre-wrap;overflow-wrap:anywhere}.pill{display:inline-block;padding:.12rem .5rem;border-radius:999px;background:#19334a;color:#cfe2f5;font-size:.8rem}.chat-log{height:300px;overflow:auto;padding:.75rem;border-radius:9px;background:#071522;border:1px solid #233b50}.message{width:fit-content;max-width:90%;margin:.5rem 0;padding:.65rem .8rem;border-radius:9px;white-space:pre-wrap;overflow-wrap:anywhere}.message.user{margin-left:auto;background:#134b3d}.message.assistant{background:#152a3d}footer{text-align:center;color:#778fa5;padding:1rem}.auth{max-width:480px;margin:6vh auto}.auth .card{grid-column:1/-1}[hidden]{display:none!important}
     @media(max-width:760px){header{align-items:flex-start;flex-direction:column}.header-actions{width:100%;flex-wrap:wrap}.header-actions select{min-width:0}.card{grid-column:1/-1}main{padding:.8rem}.card{padding:1rem}.auth{margin:1rem auto}.row{align-items:stretch}.row button{width:100%}.row .fixed{width:auto}.chat-log{height:240px}}
+    #monitoring-section pre{white-space:pre-wrap;word-break:break-word;background:#071522;border:1px solid #31506b;border-radius:8px;padding:.7rem;margin:.4rem 0}
+    .monitoring-actions{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:.55rem}
+    .monitoring-actions button{flex:0 1 auto}
+    .monitoring-facts{display:flex;flex-wrap:wrap;gap:.4rem .9rem;margin:.35rem 0;color:var(--muted);font-size:.92rem}
+    .status-pill{display:inline-block;border:1px solid #31506d;border-radius:999px;padding:.05rem .55rem;font-size:.8rem;font-weight:700}
+    .status-critical{color:#ffb4b4;border-color:#82434a;background:#3b1c20}
+    .status-warning{color:#ffe3a3;border-color:#836b34;background:#3a2f18}
+    .status-healthy{color:#a9f5d4;border-color:#2f6b58;background:#12362b}
+    .status-unknown{color:#c5d5e5}
+    @media(max-width:760px){#monitoring-section .row{flex-direction:column}#monitoring-section .row button{width:100%}#monitoring-section .row .fixed{width:100%}.monitoring-actions button{flex:1 1 100%}}
   </style>
 </head>
 <body>
@@ -37,7 +47,7 @@
         </form>
         <p id="auth-message" class="notice" role="status" aria-live="polite"></p>
         <div class="row"><button id="auth-mode" class="secondary" type="button">Create an account</button><button id="forgot-link" class="secondary" type="button">Forgot password?</button></div>
-        <div class="row"><label>Organization ID for SSO<input id="sso-org-id" maxlength="100" autocomplete="off" placeholder="Organization ID"></label><button id="sso-login-button" class="secondary fixed" type="button">Sign in with SSO</button></div>
+        <div class="row"><label>Organization ID for SSO<input id="sso-org-id" maxlength="100" autocomplete="off" placeholder="Organization ID"></label><button id="sso-login-button" class="secondary fixed" type="button">Sign in with OIDC</button><button id="saml-login-button" class="secondary fixed" type="button">Sign in with SAML</button></div>
       </div>
       <div id="mfa-login-card" class="card" hidden>
         <h2>Two-factor verification</h2>
@@ -148,6 +158,31 @@
           <div id="enterprise-status" class="list"></div>
           <div id="governance-status" class="list"></div>
         </section>
+        <section id="contract-section" class="card full">
+          <h2>Enterprise contract, entitlements, and usage</h2>
+          <p class="muted">Enterprise-only contracts with seat, asset, assessment, and monitoring limits. No payment processor is connected. Billing records are administrative; invoices and collection are handled externally by the operator.</p>
+          <p id="contract-status" class="muted">Select an organization to load contract usage.</p>
+          <form id="contract-form" class="stack">
+            <div class="row">
+              <label>Contract reference<input name="contractReference" maxlength="100" required></label>
+              <label>Enterprise plan<select name="planCode"><option value="enterprise_pilot">Enterprise Pilot</option><option value="enterprise_standard" selected>Enterprise Standard</option><option value="enterprise_plus">Enterprise Plus</option></select></label>
+              <label>Status<select name="status"><option value="active">Active</option><option value="suspended">Suspended</option><option value="expired">Expired</option></select></label>
+            </div>
+            <div class="row">
+              <label>Seat limit<input name="seatLimit" type="number" min="1" max="1000000" value="100" required></label>
+              <label>Asset limit<input name="assetLimit" type="number" min="1" max="1000000" value="250" required></label>
+              <label>Monthly assessments<input name="assessmentMonthlyLimit" type="number" min="1" max="1000000000" value="10000" required></label>
+              <label>Monthly observations<input name="observationMonthlyLimit" type="number" min="1" max="1000000000" value="1000000" required></label>
+            </div>
+            <div class="row">
+              <label>Billing contact email<input name="billingContactEmail" type="email" maxlength="254"></label>
+              <label>Billing notes<input name="billingNotes" maxlength="1000"></label>
+            </div>
+            <button type="submit">Save enterprise contract</button>
+          </form>
+          <p id="contract-message" class="notice" role="status"></p>
+          <button id="contract-remove-button" class="danger" type="button">Remove enterprise contract</button>
+        </section>
         <section id="api-keys-section" class="card">
           <h2>Enterprise API keys</h2>
           <p class="muted">Scoped organization API keys are shown once at creation or rotation. Only a hash is stored.</p>
@@ -187,6 +222,23 @@
           <p id="sso-status" class="muted"></p>
           <button id="sso-disable-button" class="danger" type="button">Disable SSO</button>
         </section>
+        <section id="saml-section" class="card">
+          <h2>Single sign-on (SAML 2.0)</h2>
+          <p class="muted">Validated with the maintained node-saml library. Assertions must be signed by the configured IdP certificate. Issuer, audience, timestamps, request binding, single-use state, and assertion replay are enforced.</p>
+          <form id="saml-form" class="stack">
+            <label>Provider name<input name="providerName" maxlength="100" required></label>
+            <label>IdP entity ID<input name="idpEntityId" maxlength="500" required placeholder="https://idp.example.com or urn:..."></label>
+            <label>IdP SSO URL<input name="ssoUrl" type="url" maxlength="2048" required placeholder="https://idp.example.com/sso"></label>
+            <label>IdP signing certificate (PEM; leave blank to keep the current certificate)<textarea name="idpCertificate" maxlength="20000" spellcheck="false"></textarea></label>
+            <label>Auto-provisioned role<select name="defaultRole"><option value="viewer">Viewer</option><option value="analyst">Analyst</option></select></label>
+            <label><input type="checkbox" name="autoProvision" checked> Auto-provision new users into this organization</label>
+            <label><input type="checkbox" name="enabled" checked> SAML SSO enabled</label>
+            <button type="submit">Save SAML settings</button>
+          </form>
+          <p id="saml-message" class="notice" role="status"></p>
+          <p id="saml-status" class="muted"></p>
+          <button id="saml-disable-button" class="danger" type="button">Disable SAML SSO</button>
+        </section>
         <section id="scim-section" class="card">
           <h2>SCIM 2.0 provisioning</h2>
           <p class="muted">SCIM base URL: <span id="scim-base-url"></span>. SCIM tokens are shown once and only a hash is stored.</p>
@@ -217,6 +269,41 @@
           <div class="row"><button id="outbox-refresh" class="secondary fixed" type="button">Refresh outbox</button><button id="outbox-process-button" class="secondary fixed" type="button">Process due events</button></div>
           <p id="outbox-message" class="notice" role="status"></p>
           <div id="outbox-list" class="list"></div>
+        </section>
+        <section id="monitoring-section" class="card full">
+          <h2>Monitoring and incidents</h2>
+          <p class="muted">Track AI agents and assets in this organization. Collectors send sanitized observations with a scoped ingest credential. Evidence is assessed in memory with the read-only engine; only redacted evidence and findings are stored.</p>
+          <div class="row"><button id="monitoring-refresh" class="secondary fixed" type="button">Refresh monitoring</button></div>
+          <p id="monitoring-message" class="notice" role="status"></p>
+          <p id="monitoring-status" class="muted">Select an organization to load monitoring status.</p>
+          <form id="monitoring-config-form" class="row">
+            <label>Monitoring retention (days)<input name="monitoringRetentionDays" type="number" min="1" max="3650" required></label>
+            <button class="fixed secondary" type="submit">Save retention</button>
+          </form>
+          <h3>Register monitored asset</h3>
+          <form id="monitoring-asset-form" class="stack">
+            <div class="row">
+              <label>Asset name<input name="name" maxlength="100" required></label>
+              <label>Asset type<select name="assetType"><option value="ai_agent">AI agent</option><option value="model_endpoint">Model endpoint</option><option value="mcp_server">MCP server</option><option value="tool">Tool</option><option value="application">Application</option><option value="other">Other</option></select></label>
+            </div>
+            <div class="row">
+              <label>Environment<select name="environment"><option value="production">Production</option><option value="staging">Staging</option><option value="development">Development</option><option value="test">Test</option><option value="other">Other</option></select></label>
+              <label>Criticality<select name="criticality"><option value="medium">Medium</option><option value="low">Low</option><option value="high">High</option><option value="critical">Critical</option></select></label>
+            </div>
+            <label>Description<input name="description" maxlength="500"></label>
+            <button type="submit">Register asset</button>
+          </form>
+          <p class="muted">Ingest endpoint: <code>POST /api/monitoring/ingest</code>. Send <code>Authorization: Bearer &lt;ingest token&gt;</code>, a JSON body, and a unique <code>Idempotency-Key</code> header.</p>
+          <div id="monitoring-asset-created" class="list" hidden></div>
+          <h3>Monitored agents and assets</h3>
+          <div id="monitoring-asset-list" class="list"></div>
+          <h3>Active incidents</h3>
+          <div id="monitoring-incident-list" class="list"></div>
+          <h3>Incident history</h3>
+          <div id="monitoring-incident-history" class="list"></div>
+          <div id="monitoring-incident-detail" class="list"></div>
+          <h3>Recent observation history</h3>
+          <div id="monitoring-history" class="list"></div>
         </section>
         <section id="account-section" class="card full">
           <h2>Account and organization controls</h2>

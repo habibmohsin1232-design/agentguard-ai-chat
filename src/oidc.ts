@@ -29,6 +29,29 @@ export interface OidcClaims {
 const OIDC_TIMEOUT_MS = 8000;
 const OIDC_MAX_BYTES = 512 * 1024;
 
+const OIDC_PRIVATE_SUFFIXES = [".localhost", ".local", ".internal", ".home.arpa"];
+
+function isPublicHttpsHostname(hostnameValue: string): boolean {
+	const hostname = hostnameValue.toLowerCase().replace(/^\[|\]$/g, "");
+	if (!hostname || hostname.endsWith(".") || hostname === "localhost" || hostname === "local" || hostname === "internal") return false;
+	if (OIDC_PRIVATE_SUFFIXES.some(suffix => hostname === suffix.slice(1) || hostname.endsWith(suffix))) return false;
+	if (/^\d+\.\d+\.\d+\.\d+$/.test(hostname)) {
+		const octets = hostname.split(".").map(Number);
+		if (octets.some(octet => !Number.isInteger(octet) || octet < 0 || octet > 255)) return false;
+		const [a, b] = octets;
+		if (a === 0 || a === 10 || a === 127 || a >= 224) return false;
+		if (a === 169 && b === 254) return false;
+		if (a === 172 && b >= 16 && b <= 31) return false;
+		if (a === 192 && b === 168) return false;
+		if (a === 100 && b >= 64 && b <= 127) return false;
+	}
+	if (hostname.includes(":")) {
+		if (hostname === "::1" || hostname === "::" || /^f[cd]/i.test(hostname) || /^fe[89ab]/i.test(hostname) || hostname.startsWith("::ffff:")) return false;
+	}
+	if (!hostname.includes(".") && !hostname.includes(":")) return false;
+	return true;
+}
+
 function validHttpsUrl(value: unknown, allowQuery = false): string | null {
 	if (typeof value !== "string") return null;
 	const trimmed = value.trim();
@@ -37,7 +60,7 @@ function validHttpsUrl(value: unknown, allowQuery = false): string | null {
 		const url = new URL(trimmed);
 		if (url.protocol !== "https:" || url.username || url.password || url.hash) return null;
 		if (!allowQuery && url.search) return null;
-		if (url.hostname === "localhost" || url.hostname.endsWith(".local") || url.hostname.endsWith(".internal")) return null;
+		if (!isPublicHttpsHostname(url.hostname)) return null;
 		return url.toString();
 	} catch {
 		return null;
@@ -162,8 +185,8 @@ export async function verifyIdToken(
 	const parts = idToken.split(".");
 	if (parts.length !== 3) return null;
 	const header = decodeJsonSegment(parts[0]);
-	const claims = decodeJsonSegment(parts[2]);
-	const signature = decodeBytesSegment(parts[1]);
+	const claims = decodeJsonSegment(parts[1]);
+	const signature = decodeBytesSegment(parts[2]);
 	if (!header || !claims || !signature) return null;
 	const alg = header.alg;
 	if (alg !== "RS256" && alg !== "RS384" && alg !== "RS512" && alg !== "ES256") return null;
@@ -184,7 +207,8 @@ export async function verifyIdToken(
 			const algorithm = alg.startsWith("RS")
 				? { name: "RSASSA-PKCS1-v1_5", hash }
 				: { name: "ECDSA", hash };
-			const key = await crypto.subtle.importKey("jwk", jwk as unknown as JsonWebKey, algorithm, false, ["verify"]);
+			const importAlgorithm = alg === "ES256" ? { name: "ECDSA", namedCurve: "P-256" } : algorithm;
+			const key = await crypto.subtle.importKey("jwk", jwk as unknown as JsonWebKey, importAlgorithm, false, ["verify"]);
 			verified = await crypto.subtle.verify(algorithm, key, signature, new TextEncoder().encode(`${parts[0]}.${parts[1]}`));
 			if (verified) break;
 		} catch {

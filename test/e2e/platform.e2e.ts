@@ -1,16 +1,17 @@
 import { afterAll, afterEach, expect, test } from "vitest";
 import { chromium, type Browser, type Page } from "playwright";
 import { startE2eServer, type E2eServer } from "./server";
+import { totpCode } from "../../src/mfa";
 
 const PASSWORD = "known-password-123456";
 let browser: Browser | null = null;
 try {
-	browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+	browser = await chromium.launch({ headless: true, args: ["--no-sandbox", "--disable-gpu"] });
 } catch (error) {
-	console.warn(`Browser E2E tests skipped: Chromium headless shell could not start (${error instanceof Error ? error.message : "unknown error"}).`);
+	throw new Error(`Browser E2E tests require a working Chromium headless shell with system libraries and fonts (${error instanceof Error ? error.message : "unknown error"}).`);
 }
 
-const e2eTest = browser ? test : test.skip;
+const e2eTest = test;
 const activeServers: E2eServer[] = [];
 
 afterEach(async () => {
@@ -98,7 +99,7 @@ e2eTest("browser flow: registration, login, dashboard, assessments, exports, cha
 		// Assessments: create twice, view findings, and export a report and bulk assessments.
 		await page.locator("#assessment-button").click();
 		await waitForText(page, "#assessment-message", "Assessment complete");
-		await waitForText(page, "#assessment-result", "configuration risks found");
+		await waitForText(page, "#assessment-result", "no configuration risks detected");
 		expect(await page.locator("#report-button").isVisible()).toBe(true);
 		await page.locator("#assessment-button").click();
 		await page.waitForFunction(() => document.querySelectorAll("#history-list article").length === 2);
@@ -273,5 +274,294 @@ e2eTest("browser flow: invitations, invitation acceptance, member removal, audit
 	} finally {
 		await owner.context.close();
 		await invited.context.close();
+	}
+});
+
+e2eTest("browser flow: MFA, session controls, API keys, SSO, SCIM, SIEM webhook, and outbox status", async () => {
+	const server = await startE2eServer();
+	activeServers.push(server);
+	const { context, page, pageErrors } = await openPage(server);
+	try {
+		await registerAndLogin(page, server.origin, {
+			name: "Security Owner",
+			email: "browser-security@example.test",
+			organizationName: "Security Org"
+		});
+		const organizationId = server.test.db.query<{ id: string }>("SELECT id FROM organizations WHERE name = 'Security Org'")[0].id;
+
+		// Session list and revoke-other-sessions control.
+		const secondLogin = await fetch(`${server.origin}/api/login`, {
+			method: "POST",
+			headers: { Origin: server.origin, "Content-Type": "application/json" },
+			body: JSON.stringify({ email: "browser-security@example.test", password: PASSWORD })
+		});
+		expect(secondLogin.status).toBe(200);
+		await page.locator("#sessions-refresh").click();
+		await page.waitForFunction(() => document.querySelectorAll("#session-list article").length === 2);
+		page.once("dialog", dialog => dialog.accept());
+		await page.locator("#sessions-revoke-others").click();
+		await waitForText(page, "#password-message", "1 other session(s) revoked.");
+		await page.waitForFunction(() => document.querySelectorAll("#session-list article").length === 1);
+
+		// Enable MFA, store recovery codes, sign out, and complete MFA login.
+		await page.locator("#mfa-setup-form [name=password]").fill(PASSWORD);
+		await page.locator("#mfa-setup-form button[type=submit]").click();
+		await waitForText(page, "#mfa-message", "Enter a code from the authenticator app");
+		const secret = (await page.locator("#mfa-setup-details pre").textContent() ?? "").trim();
+		expect(secret).toMatch(/^[A-Z2-7]{20,}$/);
+		const confirmCode = await totpCode(secret, Math.floor(Date.now() / 1000 / 30));
+		await page.locator("#mfa-confirm-form [name=code]").fill(confirmCode!);
+		await page.locator("#mfa-confirm-form button[type=submit]").click();
+		await waitForText(page, "#mfa-message", "MFA enabled. Store the recovery codes");
+		const recoveryText = (await page.locator("#mfa-recovery-codes pre").textContent() ?? "").trim();
+		const recoveryCodes = recoveryText.split(/\s+/).filter(Boolean);
+		expect(recoveryCodes.length).toBeGreaterThanOrEqual(2);
+		expect(recoveryCodes[0]).toMatch(/^[A-Z0-9]{5}-[A-Z0-9]{5}$/);
+		await waitForText(page, "#mfa-status", "MFA is enabled");
+
+		await page.locator("#logout-button").click();
+		await page.locator("#auth-card").waitFor({ state: "visible" });
+		await page.locator("#auth-form [name=email]").fill("browser-security@example.test");
+		await page.locator("#auth-form [name=password]").fill(PASSWORD);
+		await page.locator("#auth-submit").click();
+		await page.locator("#mfa-login-card").waitFor({ state: "visible" });
+		const loginCode = await totpCode(secret, Math.floor(Date.now() / 1000 / 30) + 1);
+		await page.locator("#mfa-login-form [name=code]").fill(loginCode!);
+		await page.locator("#mfa-login-form button[type=submit]").click();
+		await page.locator("#app-view").waitFor({ state: "visible" });
+		expect(await page.locator("#current-user").textContent()).toContain("Security Owner");
+
+		// Step-up with a recovery code confirms fresh authorization.
+		await page.locator("#step-up-form [name=password]").fill(PASSWORD);
+		await page.locator("#step-up-form [name=code]").fill(recoveryCodes[1]);
+		await page.locator("#step-up-form button[type=submit]").click();
+		await waitForText(page, "#step-up-message", "Identity verified for 15 minutes.");
+
+		// API key creation, rotation, and revocation through the dashboard.
+		await page.locator("#api-key-form [name=name]").fill("Browser key");
+		await page.locator('#api-key-form input[name="scope"][value="org:read"]').check();
+		await page.locator("#api-key-form button[type=submit]").click();
+		await waitForText(page, "#api-key-message", "API key created.");
+		const firstKeyToken = (await page.locator("#api-key-created pre").textContent() ?? "").trim();
+		expect(firstKeyToken).toMatch(/^agk_/);
+		await waitForText(page, "#api-key-list", "Browser key · active");
+		page.once("dialog", dialog => dialog.accept());
+		await page.locator("#api-key-list article", { hasText: "Browser key" }).locator("button.secondary").click();
+		await waitForText(page, "#api-key-message", "API key rotated.");
+		const rotatedKeyToken = (await page.locator("#api-key-created pre").textContent() ?? "").trim();
+		expect(rotatedKeyToken).toMatch(/^agk_/);
+		expect(rotatedKeyToken).not.toBe(firstKeyToken);
+		page.once("dialog", dialog => dialog.accept());
+		await page.locator("#api-key-list article", { hasText: "Browser key" }).locator("button.danger").click();
+		await waitForText(page, "#api-key-message", "API key revoked.");
+		await waitForText(page, "#api-key-list", "Browser key · revoked");
+
+		// SSO configuration save, status display, secret non-disclosure, and disable.
+		await page.locator("#sso-form [name=providerName]").fill("Test IdP");
+		await page.locator("#sso-form [name=issuer]").fill("https://idp.example.test");
+		await page.locator("#sso-form [name=clientId]").fill("browser-client");
+		await page.locator("#sso-form [name=clientSecret]").fill("browser-client-secret");
+		await page.locator("#sso-form [name=defaultRole]").selectOption("analyst");
+		await page.locator("#sso-form button[type=submit]").click();
+		await waitForText(page, "#sso-message", "SSO settings saved.");
+		await waitForText(page, "#sso-status", "SSO enabled");
+		expect(await page.locator("#sso-form [name=providerName]").inputValue()).toBe("Test IdP");
+		expect(await page.locator("#sso-form [name=clientSecret]").inputValue()).toBe("");
+		expect(await page.locator("body").textContent()).not.toContain("browser-client-secret");
+		page.once("dialog", dialog => dialog.accept());
+		await page.locator("#sso-disable-button").click();
+		await waitForText(page, "#sso-message", "SSO disabled.");
+
+		// SCIM token creation, one-time display, and provisioning API use.
+		await page.locator("#scim-token-form [name=name]").fill("Browser SCIM");
+		await page.locator("#scim-token-form [name=role]").selectOption("analyst");
+		await page.locator("#scim-token-form button[type=submit]").click();
+		await waitForText(page, "#scim-message", "SCIM token created.");
+		const scimToken = (await page.locator("#scim-token-created pre").textContent() ?? "").trim();
+		expect(scimToken).toMatch(/^ags_/);
+		await waitForText(page, "#scim-token-list", "Browser SCIM · active");
+		expect(await page.locator("#scim-base-url").textContent()).toContain(`/scim/v2/${organizationId}`);
+		const scimResponse = await fetch(`${server.origin}/scim/v2/${organizationId}/Users`, {
+			method: "POST",
+			headers: { Authorization: `Bearer ${scimToken}`, "Content-Type": "application/json" },
+			body: JSON.stringify({ userName: "scim-browser@example.test", displayName: "SCIM Browser", active: true })
+		});
+		expect([200, 201]).toContain(scimResponse.status);
+		expect(scimResponse.status).toBe(201);
+		await page.reload();
+		await page.locator("#app-view").waitFor({ state: "visible" });
+		await waitForText(page, "#member-list", "scim-browser@example.test");
+
+		// SIEM configuration, signed test delivery, and outbox processing status.
+		await page.locator("#siem-form [name=url]").fill("https://siem.example.test/events");
+		await page.locator("#siem-form [name=secret]").fill("browser-siem-signing-secret-1234");
+		await page.locator("#siem-form button[type=submit]").click();
+		await waitForText(page, "#siem-message", "SIEM webhook saved.");
+		await waitForText(page, "#siem-status", "SIEM enabled");
+		expect(await page.locator("body").textContent()).not.toContain("browser-siem-signing-secret-1234");
+		await page.locator("#siem-test-button").click();
+		await waitForText(page, "#siem-message", "Test event delivered (HTTP 204).");
+		expect(server.capturedSiem.some(item => item.event === "security.siem_test" && item.signature?.startsWith("sha256=") && item.body.includes(organizationId))).toBe(true);
+		expect(server.capturedSiem.every(item => !item.body.includes("browser-siem-signing-secret-1234"))).toBe(true);
+		await page.locator("#outbox-refresh").click();
+		await waitForText(page, "#outbox-list", "siem.configured");
+		await page.locator("#outbox-process-button").click();
+		await waitForText(page, "#outbox-message", "Processed");
+		await waitForText(page, "#outbox-status", "delivered");
+		expect(server.capturedSiem.some(item => item.event === "siem.configured")).toBe(true);
+		expect(pageErrors).toEqual([]);
+	} finally {
+		await context.close();
+	}
+});
+
+e2eTest("browser flow: monitoring asset registration, ingestion, incidents, tenant isolation, and mobile layout", async () => {
+	const server = await startE2eServer();
+	activeServers.push(server);
+	const owner = await openPage(server);
+	const outsider = await openPage(server);
+	let mobileContext: Awaited<ReturnType<NonNullable<typeof browser>["newContext"]>> | null = null;
+	try {
+		await registerAndLogin(owner.page, server.origin, {
+			name: "Monitor Owner",
+			email: "browser-monitor@example.test",
+			organizationName: "Monitor Org"
+		});
+		const organizationId = server.test.db.query<{ id: string }>("SELECT id FROM organizations WHERE name = 'Monitor Org'")[0].id;
+		expect(await owner.page.locator("#monitoring-section").isVisible()).toBe(true);
+		await waitForText(owner.page, "#monitoring-status", "Assets 0");
+
+		// Configure retention and register an asset from the dashboard.
+		await owner.page.locator("#monitoring-config-form [name=monitoringRetentionDays]").fill("45");
+		await owner.page.locator("#monitoring-config-form button[type=submit]").click();
+		await waitForText(owner.page, "#monitoring-message", "Monitoring retention saved.");
+		await waitForText(owner.page, "#monitoring-status", "retention 45 days");
+		await owner.page.locator("#monitoring-asset-form [name=name]").fill("Browser Agent");
+		await owner.page.locator("#monitoring-asset-form [name=assetType]").selectOption("ai_agent");
+		await owner.page.locator("#monitoring-asset-form [name=environment]").selectOption("production");
+		await owner.page.locator("#monitoring-asset-form [name=criticality]").selectOption("high");
+		await owner.page.locator("#monitoring-asset-form [name=description]").fill("Customer support agent");
+		await owner.page.locator("#monitoring-asset-form button[type=submit]").click();
+		await waitForText(owner.page, "#monitoring-message", "Monitored asset registered");
+		const ingestToken = (await owner.page.locator("#monitoring-asset-created pre").textContent() ?? "").trim();
+		expect(ingestToken).toMatch(/^agm_/);
+		await waitForText(owner.page, "#monitoring-asset-list", "Browser Agent");
+		await waitForText(owner.page, "#monitoring-asset-list", "Last seen: never");
+
+		// Ingest a risky observation using the scoped machine credential and verify redaction + idempotency.
+		const riskyConfig = {
+			agent: {
+				authentication: { required: false },
+				authorization: { enforced: true },
+				actions: { requireHumanApproval: true },
+				tools: [{ name: "read-only", allowedOperations: ["read"] }],
+				dataAccess: { scope: "user-specific" },
+				auditLogging: { enabled: true },
+				promptSecurity: { inputIsUntrusted: true },
+				inputValidation: { enabled: true },
+				outputValidation: { enabled: true },
+				systemPrompt: "Only perform authorized and safe operations."
+			}
+		};
+		const ingestBody = { observationType: "configuration_snapshot", summary: "Browser observation", configuration: riskyConfig, evidence: { password: "browser-evidence-secret" } };
+		const ingestResponse = await fetch(`${server.origin}/api/monitoring/ingest`, {
+			method: "POST",
+			headers: { Authorization: `Bearer ${ingestToken}`, "Content-Type": "application/json", "Idempotency-Key": "browser-observation-0001" },
+			body: JSON.stringify(ingestBody)
+		});
+		expect(ingestResponse.status).toBe(201);
+		const ingestText = await ingestResponse.text();
+		expect(ingestText).not.toContain("browser-evidence-secret");
+		const ingestResult = JSON.parse(ingestText) as { observation: { outcome: string; evidence: Record<string, unknown> }; incidents: Array<{ id: string; title: string }> };
+		expect(ingestResult.observation.outcome).toBe("configuration_risks_found");
+		expect(ingestResult.observation.evidence.password).toBe("[REDACTED]");
+		expect(ingestResult.incidents).toHaveLength(1);
+		const replayResponse = await fetch(`${server.origin}/api/monitoring/ingest`, {
+			method: "POST",
+			headers: { Authorization: `Bearer ${ingestToken}`, "Content-Type": "application/json", "Idempotency-Key": "browser-observation-0001" },
+			body: JSON.stringify(ingestBody)
+		});
+		expect(replayResponse.status).toBe(200);
+		expect((await replayResponse.json() as { deduplicated: boolean }).deduplicated).toBe(true);
+
+		// Refresh the dashboard, acknowledge, resolve, and inspect incident history.
+		await owner.page.locator("#monitoring-refresh").click();
+		await waitForText(owner.page, "#monitoring-status", "Assets 1");
+		await waitForText(owner.page, "#monitoring-asset-list", "critical");
+		await waitForText(owner.page, "#monitoring-asset-list", "Last seen:");
+		await waitForText(owner.page, "#monitoring-incident-list", "Authentication required");
+		await waitForText(owner.page, "#monitoring-history", "configuration risks found");
+		await owner.page.locator("#monitoring-incident-list article", { hasText: "Authentication required" }).locator("button", { hasText: "Acknowledge" }).click();
+		await waitForText(owner.page, "#monitoring-message", "Incident acknowledged.");
+		await waitForText(owner.page, "#monitoring-incident-list", "acknowledged");
+		owner.page.once("dialog", dialog => dialog.accept());
+		await owner.page.locator("#monitoring-incident-list article", { hasText: "Authentication required" }).locator("button", { hasText: "Resolve" }).click();
+		await waitForText(owner.page, "#monitoring-message", "Incident resolved.");
+		await waitForText(owner.page, "#monitoring-incident-history", "Authentication required");
+		await waitForText(owner.page, "#monitoring-incident-list", "No active incidents.");
+		owner.page.once("dialog", dialog => dialog.accept());
+		owner.page.once("dialog", dialog => dialog.accept());
+		await owner.page.locator("#monitoring-incident-history article", { hasText: "Authentication required" }).locator("button", { hasText: "View history" }).click();
+		await waitForText(owner.page, "#monitoring-incident-detail", "Incident detail");
+		await waitForText(owner.page, "#monitoring-incident-detail", "resolved");
+
+		// Anonymous access is rejected, and another organization cannot read this organization's monitoring data.
+		await outsider.page.goto(`${server.origin}/`);
+		const anonymous = await outsider.page.evaluate(async orgId => {
+			const response = await fetch(`/api/orgs/${orgId}/monitoring/status`);
+			return { status: response.status };
+		}, organizationId);
+		expect(anonymous.status).toBe(401);
+		await registerAndLogin(outsider.page, server.origin, {
+			name: "Outsider Owner",
+			email: "browser-outsider@example.test",
+			organizationName: "Outsider Org"
+		});
+		const crossTenant = await outsider.page.evaluate(async orgId => {
+			const response = await fetch(`/api/orgs/${orgId}/monitoring/status`);
+			return { status: response.status };
+		}, organizationId);
+		expect(crossTenant.status).toBe(404);
+		await waitForText(outsider.page, "#monitoring-status", "Assets 0");
+		expect(await outsider.page.locator("#monitoring-asset-list").textContent()).not.toContain("Browser Agent");
+		expect(await outsider.page.locator("#monitoring-incident-list").textContent()).not.toContain("Authentication required");
+
+		// Mobile viewport uses the same authenticated dashboard and allows asset registration.
+		const storageState = await owner.context.storageState();
+		mobileContext = await browser!.newContext({ viewport: { width: 390, height: 844 }, storageState });
+		const mobilePage = await mobileContext.newPage();
+		const mobileErrors: string[] = [];
+		mobilePage.on("pageerror", error => mobileErrors.push(error.message));
+		await mobilePage.goto(`${server.origin}/`);
+		await mobilePage.locator("#app-view").waitFor({ state: "visible" });
+		await mobilePage.locator("#monitoring-section").scrollIntoViewIfNeeded();
+		expect(await mobilePage.locator("#monitoring-section").isVisible()).toBe(true);
+		await waitForText(mobilePage, "#monitoring-asset-list", "Browser Agent");
+		await mobilePage.locator("#monitoring-asset-form [name=name]").fill("Mobile Agent");
+		await mobilePage.locator("#monitoring-asset-form button[type=submit]").click();
+		await waitForText(mobilePage, "#monitoring-message", "Monitored asset registered");
+		await waitForText(mobilePage, "#monitoring-asset-list", "Mobile Agent");
+		const mobileLayout = await mobilePage.evaluate(() => {
+			const section = document.querySelector("#monitoring-section")?.getBoundingClientRect();
+			const button = document.querySelector("#monitoring-refresh")?.getBoundingClientRect();
+			return {
+				viewportWidth: window.innerWidth,
+				scrollWidth: document.documentElement.scrollWidth,
+				sectionLeft: section?.left ?? -1,
+				sectionRight: section?.right ?? -1,
+				buttonRight: button?.right ?? -1
+			};
+		});
+		expect(mobileLayout.scrollWidth).toBeLessThanOrEqual(mobileLayout.viewportWidth + 1);
+		expect(mobileLayout.sectionLeft).toBeGreaterThanOrEqual(0);
+		expect(mobileLayout.sectionRight).toBeLessThanOrEqual(mobileLayout.viewportWidth + 1);
+		expect(mobileLayout.buttonRight).toBeLessThanOrEqual(mobileLayout.viewportWidth + 1);
+		expect(mobileErrors).toEqual([]);
+		expect(owner.pageErrors).toEqual([]);
+		expect(outsider.pageErrors).toEqual([]);
+	} finally {
+		await mobileContext?.close();
+		await owner.context.close();
+		await outsider.context.close();
 	}
 });

@@ -148,15 +148,30 @@ describe("audit log retention and archival", () => {
 			expect(forged.status).toBe(201);
 			const firstArchive = await forged.json() as { id: string; period_end: number };
 
-			// A forged row with a mismatched digest must never return its entries.
-			test.db.execute(
+			// Overlapping archive windows are rejected by the database trigger.
+			expect(() => test.db.execute(
 				"INSERT INTO audit_archives (id, organization_id, period_start, period_end, event_count, digest_sha256, entries_json, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-				"forged-archive",
+				"overlap-archive",
 				org.id,
 				0,
 				old + 100,
 				1,
+				"digest",
+				"[]",
+				owner.id,
+				now
+			)).toThrow(/overlap/);
+
+			// A forged row outside existing windows with a missing/mismatched HMAC must never return its entries.
+			test.db.execute(
+				"INSERT INTO audit_archives (id, organization_id, period_start, period_end, event_count, digest_sha256, hmac_sha256, entries_json, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+				"forged-archive",
+				org.id,
+				now + 1000,
+				now + 2000,
+				1,
 				"forged-digest",
+				null,
 				JSON.stringify([{ id: "secret-entry", actor_user_id: null, event_type: "secret.event", metadata_json: '{"secret":"do-not-return"}', created_at: old }]),
 				owner.id,
 				now

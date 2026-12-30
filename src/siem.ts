@@ -61,8 +61,17 @@ export function redactSecrets(value: unknown): unknown {
 	}
 	if (typeof value === "string") {
 		return value
-			.replace(/\b(agk|ags|agw)_[A-Za-z0-9_-]{8,}\b/g, "[REDACTED]")
-			.replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, "Bearer [REDACTED]");
+			.replace(/-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/g, "[REDACTED]")
+			.replace(/\b(agk|ags|agw|agm)_[A-Za-z0-9_-]{8,}\b/g, "[REDACTED]")
+			.replace(/\bsk[-_][A-Za-z0-9_-]{12,}/g, "[REDACTED]")
+			.replace(/\bgh[pousr]_[A-Za-z0-9]{16,}\b/gi, "[REDACTED]")
+			.replace(/\bgithub_pat_[A-Za-z0-9_]{20,}\b/gi, "[REDACTED]")
+			.replace(/\bAKIA[0-9A-Z]{16}\b/g, "[REDACTED]")
+			.replace(/\bAIza[0-9A-Za-z_-]{30,}\b/g, "[REDACTED]")
+			.replace(/\bxox[baprs]-[A-Za-z0-9-]{15,}\b/gi, "[REDACTED]")
+			.replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, "[REDACTED]")
+			.replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, "Bearer [REDACTED]")
+			.replace(/\b(?:api[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|password)\s*[:=]\s*["']?[^\s"',;]{8,}/gi, "[REDACTED]");
 	}
 	return value;
 }

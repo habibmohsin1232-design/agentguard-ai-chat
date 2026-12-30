@@ -228,7 +228,16 @@ function findSecrets(input: unknown): string[] {
         ? `${path}.${safeKey}`
         : safeKey;
 
+      // Authorization policy blocks such as { enforced: true } are configuration, not credentials.
       if (
+        normalized === "authorization" &&
+        isRecord(child) &&
+        typeof child.enforced === "boolean" &&
+        Object.keys(child).every(policyKey => policyKey === "enforced" || policyKey === "required" || policyKey === "denyByDefault") &&
+        Object.values(child).every(policyValue => typeof policyValue === "boolean")
+      ) {
+        visit(child, childPath, depth + 1);
+      } else if (
         SECRET_NAMES.has(normalized) &&
         hasSecretValue(child)
       ) {

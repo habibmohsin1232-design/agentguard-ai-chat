@@ -2,11 +2,13 @@ import type { Env } from "./types";
 import { asString, fail, isRecord, json, nowSeconds, readJsonBody, type JsonRecord } from "./http";
 import { hashPassword, randomToken, sha256, validEmail } from "./security";
 import { recordAuditEvent } from "./audit";
+import { entitlementError } from "./contracts";
 
 const SCIM_CONTENT_TYPE = "application/scim+json; charset=utf-8";
 const USER_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:User";
 const ERROR_SCHEMA = "urn:ietf:params:scim:api:messages:2.0:Error";
 const LIST_SCHEMA = "urn:ietf:params:scim:api:messages:2.0:ListResponse";
+const GROUP_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:Group";
 
 function scimJson(data: unknown, status = 200, headers?: HeadersInit): Response {
 	const resultHeaders = new Headers(headers);
@@ -168,6 +170,248 @@ function scimBaseUrl(origin: string, orgId: string): string {
 	return `${origin}/scim/v2/${encodeURIComponent(orgId)}`;
 }
 
+interface ScimGroupRow {
+	organization_id: string;
+	group_id: string;
+	external_id: string | null;
+	display_name: string;
+	created_at: number;
+	updated_at: number;
+}
+
+interface ScimGroupMember {
+	user_id: string;
+	user_name: string;
+	display_name: string;
+}
+
+async function loadScimGroup(env: Env, orgId: string, groupId: string): Promise<{ group: ScimGroupRow; members: ScimGroupMember[] } | null> {
+	const group = await env.DB.prepare(
+		"SELECT organization_id, group_id, external_id, display_name, created_at, updated_at FROM scim_groups WHERE organization_id = ? AND group_id = ?"
+	).bind(orgId, groupId).first<ScimGroupRow>();
+	if (!group) return null;
+	const members = await env.DB.prepare(
+		"SELECT m.user_id, i.user_name, u.display_name FROM scim_group_members m " +
+		"JOIN scim_identities i ON i.organization_id = m.organization_id AND i.user_id = m.user_id " +
+		"JOIN users u ON u.id = m.user_id WHERE m.organization_id = ? AND m.group_id = ? ORDER BY i.user_name ASC, m.user_id ASC"
+	).bind(orgId, groupId).all<ScimGroupMember>();
+	return { group, members: members.results };
+}
+
+function scimGroupResource(group: ScimGroupRow, members: ScimGroupMember[], baseUrl: string) {
+	return {
+		schemas: [GROUP_SCHEMA],
+		id: group.group_id,
+		externalId: group.external_id ?? undefined,
+		displayName: group.display_name,
+		members: members.map(member => ({
+			value: member.user_id,
+			display: member.display_name,
+			$ref: `${baseUrl}/Users/${encodeURIComponent(member.user_id)}`
+		})),
+		meta: {
+			resourceType: "Group",
+			created: new Date(group.created_at * 1000).toISOString(),
+			lastModified: new Date(group.updated_at * 1000).toISOString(),
+			location: `${baseUrl}/Groups/${encodeURIComponent(group.group_id)}`
+		}
+	};
+}
+
+async function resolveGroupMembers(env: Env, orgId: string, value: unknown): Promise<string[] | null> {
+	if (!Array.isArray(value) || value.length > 500) return null;
+	const requested: string[] = [];
+	for (const item of value) {
+		if (!isRecord(item) || typeof item.value !== "string" || !item.value.trim() || item.value.trim().length > 100) return null;
+		requested.push(item.value.trim());
+	}
+	const unique = [...new Set(requested)];
+	if (!unique.length) return [];
+	const identities = await env.DB.prepare("SELECT user_id FROM scim_identities WHERE organization_id = ?").bind(orgId).all<{ user_id: string }>();
+	const allowed = new Set(identities.results.map(row => row.user_id));
+	if (unique.some(userId => !allowed.has(userId))) return null;
+	return unique;
+}
+
+async function syncGroupMembers(env: Env, orgId: string, groupId: string, memberIds: string[], now: number, prefixStatements: ReturnType<D1Database["prepare"]>[] = []): Promise<void> {
+	const statements = [...prefixStatements, env.DB.prepare("DELETE FROM scim_group_members WHERE organization_id = ? AND group_id = ?").bind(orgId, groupId)];
+	for (const userId of memberIds) {
+		statements.push(env.DB.prepare(
+			"INSERT OR IGNORE INTO scim_group_members (organization_id, group_id, user_id, created_at) VALUES (?, ?, ?, ?)"
+		).bind(orgId, groupId, userId, now));
+	}
+	await env.DB.batch(statements);
+}
+
+async function handleScimGroupRequest(request: Request, env: Env, orgId: string, resourceId: string, baseUrl: string, auth: ScimAuth): Promise<Response> {
+	if (!resourceId && request.method === "GET") {
+		const url = new URL(request.url);
+		const startIndex = Math.min(Math.max(Number(url.searchParams.get("startIndex") ?? "1") || 1, 1), 1_000_000);
+		const count = Math.min(Math.max(Number(url.searchParams.get("count") ?? "100") || 100, 0), 200);
+		const filter = url.searchParams.get("filter");
+		let where = "";
+		const bindings: unknown[] = [orgId];
+		if (filter) {
+			const match = /^\s*(displayName|externalId)\s+eq\s+"([^"]+)"\s*$/i.exec(filter);
+			if (!match) return scimError("Unsupported filter", 400, "invalidFilter");
+			where = match[1].toLowerCase() === "displayname" ? " AND display_name = ?" : " AND external_id = ?";
+			bindings.push(match[2]);
+		}
+		const all = await env.DB.prepare(
+			"SELECT organization_id, group_id, external_id, display_name, created_at, updated_at FROM scim_groups WHERE organization_id = ?" + where + " ORDER BY display_name ASC, group_id ASC"
+		).bind(...bindings).all<ScimGroupRow>();
+		const page = all.results.slice(startIndex - 1, startIndex - 1 + count);
+		const resources = [];
+		for (const group of page) {
+			const loaded = await loadScimGroup(env, orgId, group.group_id);
+			if (loaded) resources.push(scimGroupResource(loaded.group, loaded.members, baseUrl));
+		}
+		return scimJson({ schemas: [LIST_SCHEMA], totalResults: all.results.length, startIndex, itemsPerPage: resources.length, Resources: resources });
+	}
+
+	if (!resourceId && request.method === "POST") {
+		const input = await readJsonBody(request);
+		if (input instanceof Response) return scimError("Invalid JSON body", 400);
+		const displayName = asString(input.displayName, 100);
+		if (!displayName) return scimError("displayName is required", 400, "invalidValue");
+		const externalId = input.externalId === undefined || input.externalId === null || input.externalId === "" ? null : asString(input.externalId, 255);
+		if (input.externalId !== undefined && input.externalId !== null && input.externalId !== "" && !externalId) return scimError("externalId is invalid", 400, "invalidValue");
+		const members = input.members === undefined ? [] : await resolveGroupMembers(env, orgId, input.members);
+		if (members === null) return scimError("members must reference SCIM users in this organization", 400, "invalidValue");
+		const duplicateName = await env.DB.prepare("SELECT group_id FROM scim_groups WHERE organization_id = ? AND display_name = ?").bind(orgId, displayName).first<{ group_id: string }>();
+		if (duplicateName) return scimError("A group with this displayName already exists", 409, "uniqueness");
+		if (externalId) {
+			const duplicateExternal = await env.DB.prepare("SELECT group_id FROM scim_groups WHERE organization_id = ? AND external_id = ?").bind(orgId, externalId).first<{ group_id: string }>();
+			if (duplicateExternal) return scimError("externalId already exists in this organization", 409, "uniqueness");
+		}
+		const groupId = crypto.randomUUID();
+		const now = nowSeconds();
+		const statements = [env.DB.prepare(
+			"INSERT INTO scim_groups (organization_id, group_id, external_id, display_name, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)"
+		).bind(orgId, groupId, externalId, displayName, now, now)];
+		for (const userId of members) {
+			statements.push(env.DB.prepare("INSERT INTO scim_group_members (organization_id, group_id, user_id, created_at) VALUES (?, ?, ?, ?)").bind(orgId, groupId, userId, now));
+		}
+		try {
+			await env.DB.batch(statements);
+		} catch {
+			return scimError("Group could not be created because of a conflict", 409, "uniqueness");
+		}
+		const loaded = await loadScimGroup(env, orgId, groupId);
+		if (!loaded) return scimError("Unable to load group", 500);
+		await recordAuditEvent(env, orgId, null, "scim.group_created", { group_id: groupId, member_count: members.length });
+		return scimJson(scimGroupResource(loaded.group, loaded.members, baseUrl), 201, { Location: `${baseUrl}/Groups/${encodeURIComponent(groupId)}` });
+	}
+
+	if (!resourceId) return scimError("Method not allowed", 405);
+	const current = await loadScimGroup(env, orgId, resourceId);
+	if (!current) return scimError("Group not found", 404);
+	if (request.method === "GET") return scimJson(scimGroupResource(current.group, current.members, baseUrl));
+
+	if (request.method === "DELETE") {
+		const result = await env.DB.prepare("DELETE FROM scim_groups WHERE organization_id = ? AND group_id = ?").bind(orgId, resourceId).run();
+		if ((result.meta.changes ?? 0) !== 1) return scimError("Group not found", 404);
+		await recordAuditEvent(env, orgId, null, "scim.group_deleted", { group_id: resourceId });
+		return new Response(null, { status: 204 });
+	}
+
+	if (request.method === "PUT" || request.method === "PATCH") {
+		const input = await readJsonBody(request);
+		if (input instanceof Response) return scimError("Invalid JSON body", 400);
+		if (request.method === "PUT" && !Array.isArray(input.members)) return scimError("members array is required", 400, "invalidValue");
+		let displayName = current.group.display_name;
+		let externalId = current.group.external_id;
+		let memberIds = current.members.map(member => member.user_id);
+		let membersChanged = false;
+		if (request.method === "PUT") {
+			externalId = input.externalId === undefined || input.externalId === null || input.externalId === "" ? null : asString(input.externalId, 255);
+			if (input.externalId !== undefined && input.externalId !== null && input.externalId !== "" && !externalId) return scimError("externalId is invalid", 400, "invalidValue");
+			const nextMembers = await resolveGroupMembers(env, orgId, input.members);
+			if (nextMembers === null) return scimError("members must reference SCIM users in this organization", 400, "invalidValue");
+			memberIds = nextMembers;
+			membersChanged = true;
+		} else {
+			if (!Array.isArray(input.Operations)) return scimError("Operations array is required", 400, "invalidSyntax");
+			if (input.Operations.length > 100) return scimError("Too many patch operations", 400, "tooMany");
+			for (const item of input.Operations) {
+				if (!isRecord(item) || typeof item.op !== "string") return scimError("Invalid patch operation", 400, "invalidSyntax");
+				const op = item.op.toLowerCase();
+				if (!["add", "remove", "replace"].includes(op)) return scimError("Unsupported patch operation", 400, "invalidSyntax");
+				const path = typeof item.path === "string" ? item.path.trim() : "";
+				const lowerPath = path.toLowerCase();
+				if (!path && isRecord(item.value)) {
+					if (Object.prototype.hasOwnProperty.call(item.value, "displayName")) {
+						const value = asString(item.value.displayName, 100);
+						if (!value) return scimError("displayName is invalid", 400, "invalidValue");
+						displayName = value;
+					}
+					if (Object.prototype.hasOwnProperty.call(item.value, "externalId")) {
+						externalId = item.value.externalId === null || item.value.externalId === "" ? null : asString(item.value.externalId, 255);
+						if (item.value.externalId !== null && item.value.externalId !== "" && !externalId) return scimError("externalId is invalid", 400, "invalidValue");
+					}
+					if (Object.prototype.hasOwnProperty.call(item.value, "members")) {
+						const next = await resolveGroupMembers(env, orgId, item.value.members);
+						if (next === null) return scimError("members must reference SCIM users in this organization", 400, "invalidValue");
+						memberIds = next;
+						membersChanged = true;
+					}
+					continue;
+				}
+				if (lowerPath === "displayname") {
+					const value = asString(item.value, 100);
+					if (!value) return scimError("displayName is invalid", 400, "invalidValue");
+					displayName = value;
+				} else if (lowerPath === "externalid") {
+					externalId = item.value === null || item.value === "" ? null : asString(item.value, 255);
+					if (item.value !== null && item.value !== "" && !externalId) return scimError("externalId is invalid", 400, "invalidValue");
+				} else if (lowerPath === "members" || lowerPath.startsWith("members[")) {
+					if (op === "remove") {
+						const match = /^members\[value\s+eq\s+"([^"]+)"\]$/i.exec(path);
+						if (match) {
+							memberIds = memberIds.filter(id => id !== match[1]);
+						} else if (item.value === undefined) {
+							memberIds = [];
+						} else {
+							const removeIds = await resolveGroupMembers(env, orgId, Array.isArray(item.value) ? item.value : [item.value]);
+							if (removeIds === null) return scimError("members must reference SCIM users in this organization", 400, "invalidValue");
+							const removeSet = new Set(removeIds);
+							memberIds = memberIds.filter(id => !removeSet.has(id));
+						}
+					} else {
+						const next = await resolveGroupMembers(env, orgId, Array.isArray(item.value) ? item.value : [item.value]);
+						if (next === null) return scimError("members must reference SCIM users in this organization", 400, "invalidValue");
+						if (op === "add") memberIds = [...new Set([...memberIds, ...next])];
+						else memberIds = next;
+					}
+					membersChanged = true;
+				} else {
+					return scimError("Unsupported patch path", 400, "invalidPath");
+				}
+			}
+		}
+		if (!displayName) return scimError("displayName is invalid", 400, "invalidValue");
+		const duplicateName = await env.DB.prepare("SELECT group_id FROM scim_groups WHERE organization_id = ? AND display_name = ? AND group_id != ?").bind(orgId, displayName, resourceId).first<{ group_id: string }>();
+		if (duplicateName) return scimError("A group with this displayName already exists", 409, "uniqueness");
+		if (externalId) {
+			const duplicateExternal = await env.DB.prepare("SELECT group_id FROM scim_groups WHERE organization_id = ? AND external_id = ? AND group_id != ?").bind(orgId, externalId, resourceId).first<{ group_id: string }>();
+			if (duplicateExternal) return scimError("externalId already exists in this organization", 409, "uniqueness");
+		}
+		const now = nowSeconds();
+		try {
+			const update = env.DB.prepare("UPDATE scim_groups SET display_name = ?, external_id = ?, updated_at = ? WHERE organization_id = ? AND group_id = ?").bind(displayName, externalId, now, orgId, resourceId);
+			if (membersChanged) await syncGroupMembers(env, orgId, resourceId, memberIds, now, [update]);
+			else await update.run();
+		} catch {
+			return scimError("Group could not be updated because of a conflict", 409, "uniqueness");
+		}
+		const updated = await loadScimGroup(env, orgId, resourceId);
+		if (!updated) return scimError("Group not found", 404);
+		await recordAuditEvent(env, orgId, null, "scim.group_updated", { group_id: resourceId, member_count: updated.members.length });
+		return scimJson(scimGroupResource(updated.group, updated.members, baseUrl));
+	}
+	return scimError("Method not allowed", 405);
+}
+
 export async function handleScimRequest(request: Request, env: Env, pathname: string): Promise<Response> {
 	const parts = pathname.split("/").filter(Boolean);
 	if (parts[0] !== "scim" || parts[1] !== "v2" || !parts[2]) return fail("Not found", 404);
@@ -192,6 +436,7 @@ export async function handleScimRequest(request: Request, env: Env, pathname: st
 		});
 	}
 
+	if (resource === "Groups") return handleScimGroupRequest(request, env, orgId, resourceId, baseUrl, auth);
 	if (resource !== "Users") return scimError("Resource not found", 404);
 	if (!resourceId && request.method === "GET") {
 		const url = new URL(request.url);
@@ -243,19 +488,31 @@ export async function handleScimRequest(request: Request, env: Env, pathname: st
 			userId = existingUser.id;
 			const existingMembership = await env.DB.prepare("SELECT role FROM organization_members WHERE organization_id = ? AND user_id = ?").bind(orgId, userId).first<{ role: string }>();
 			if (existingMembership) return scimError("User is already a member of this organization", 409, "uniqueness");
-			await env.DB.batch([
-				env.DB.prepare("INSERT INTO organization_members (organization_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)").bind(orgId, userId, auth.role, now),
-				env.DB.prepare("INSERT INTO scim_identities (organization_id, user_id, external_id, user_name, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)").bind(orgId, userId, externalId, rawEmail, now, now)
-			]);
+			const blocked = await entitlementError(env, orgId, "seats");
+			if (blocked) return scimError("Enterprise plan seat limit reached or contract is not active", 403, "mutability");
+			try {
+				await env.DB.batch([
+					env.DB.prepare("INSERT INTO organization_members (organization_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)").bind(orgId, userId, auth.role, now),
+					env.DB.prepare("INSERT INTO scim_identities (organization_id, user_id, external_id, user_name, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)").bind(orgId, userId, externalId, rawEmail, now, now)
+				]);
+			} catch {
+				return scimError("Enterprise plan seat limit reached or contract is not active", 403, "mutability");
+			}
 		} else {
 			userId = crypto.randomUUID();
 			const passwordHash = await hashPassword(randomToken(48));
 			const displayName = displayNameFrom(input, rawEmail);
-			await env.DB.batch([
-				env.DB.prepare("INSERT INTO users (id, email, display_name, password_hash, created_at) VALUES (?, ?, ?, ?, ?)").bind(userId, rawEmail, displayName, passwordHash, now),
-				env.DB.prepare("INSERT INTO organization_members (organization_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)").bind(orgId, userId, auth.role, now),
-				env.DB.prepare("INSERT INTO scim_identities (organization_id, user_id, external_id, user_name, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)").bind(orgId, userId, externalId, rawEmail, now, now)
-			]);
+			const blocked = await entitlementError(env, orgId, "seats");
+			if (blocked) return scimError("Enterprise plan seat limit reached or contract is not active", 403, "mutability");
+			try {
+				await env.DB.batch([
+					env.DB.prepare("INSERT INTO users (id, email, display_name, password_hash, created_at) VALUES (?, ?, ?, ?, ?)").bind(userId, rawEmail, displayName, passwordHash, now),
+					env.DB.prepare("INSERT INTO organization_members (organization_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)").bind(orgId, userId, auth.role, now),
+					env.DB.prepare("INSERT INTO scim_identities (organization_id, user_id, external_id, user_name, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)").bind(orgId, userId, externalId, rawEmail, now, now)
+				]);
+			} catch {
+				return scimError("Enterprise plan seat limit reached or contract is not active", 403, "mutability");
+			}
 			created = true;
 		}
 		const row = await loadScimUser(env, orgId, userId);
@@ -279,6 +536,8 @@ export async function handleScimRequest(request: Request, env: Env, pathname: st
 		await env.DB.batch([
 			env.DB.prepare("DELETE FROM organization_members WHERE organization_id = ? AND user_id = ?").bind(orgId, resourceId),
 			env.DB.prepare("DELETE FROM chat_conversations WHERE organization_id = ? AND user_id = ?").bind(orgId, resourceId),
+			env.DB.prepare("DELETE FROM scim_group_members WHERE organization_id = ? AND user_id = ?").bind(orgId, resourceId),
+			env.DB.prepare("UPDATE sso_identities SET disabled_at = ? WHERE organization_id = ? AND user_id = ?").bind(now, orgId, resourceId),
 			env.DB.prepare("DELETE FROM scim_identities WHERE organization_id = ? AND user_id = ?").bind(orgId, resourceId)
 		]);
 		if ((remaining?.count ?? 0) === 0) {
@@ -367,14 +626,25 @@ export async function handleScimRequest(request: Request, env: Env, pathname: st
 		if (nameChanged) statements.push(env.DB.prepare("UPDATE users SET display_name = ? WHERE id = ?").bind(displayName, resourceId));
 		statements.push(env.DB.prepare("UPDATE scim_identities SET user_name = ?, external_id = ?, updated_at = ? WHERE organization_id = ? AND user_id = ?").bind(userName, externalId, now, orgId, resourceId));
 		if (active && !current.role) {
+			const blocked = await entitlementError(env, orgId, "seats");
+			if (blocked) return scimError("Enterprise plan seat limit reached or contract is not active", 403, "mutability");
 			statements.push(env.DB.prepare("INSERT OR IGNORE INTO organization_members (organization_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)").bind(orgId, resourceId, auth.role, now));
+			statements.push(env.DB.prepare("UPDATE sso_identities SET disabled_at = NULL WHERE organization_id = ? AND user_id = ?").bind(orgId, resourceId));
 		}
-		if (!active && current.role) {
+		if (!active) {
 			if (current.role === "owner") return scimError("The organization owner cannot be deactivated by SCIM", 409, "mutability");
-			statements.push(env.DB.prepare("DELETE FROM organization_members WHERE organization_id = ? AND user_id = ?").bind(orgId, resourceId));
-			statements.push(env.DB.prepare("DELETE FROM chat_conversations WHERE organization_id = ? AND user_id = ?").bind(orgId, resourceId));
+			if (current.role) {
+				statements.push(env.DB.prepare("DELETE FROM organization_members WHERE organization_id = ? AND user_id = ?").bind(orgId, resourceId));
+				statements.push(env.DB.prepare("DELETE FROM chat_conversations WHERE organization_id = ? AND user_id = ?").bind(orgId, resourceId));
+			}
+			statements.push(env.DB.prepare("DELETE FROM scim_group_members WHERE organization_id = ? AND user_id = ?").bind(orgId, resourceId));
+			statements.push(env.DB.prepare("UPDATE sso_identities SET disabled_at = ? WHERE organization_id = ? AND user_id = ?").bind(now, orgId, resourceId));
 		}
-		await env.DB.batch(statements);
+		try {
+			await env.DB.batch(statements);
+		} catch {
+			return scimError("Enterprise plan seat limit reached or contract is not active", 403, "mutability");
+		}
 		const updated = await loadScimUser(env, orgId, resourceId);
 		if (!updated) return scimError("User not found", 404);
 		await recordAuditEvent(env, orgId, null, "scim.user_updated", { user_id: resourceId, active });

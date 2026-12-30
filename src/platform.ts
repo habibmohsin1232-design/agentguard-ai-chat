@@ -8,6 +8,8 @@ import { exportOrganizationData, organizationGovernanceSummary, purgeOrganizatio
 import { buildOtpAuthUri, generateRecoveryCodes, generateTotpSecret, hashRecoveryCode, normalizeRecoveryCode, randomMfaChallengeToken, verifyTotp } from "./mfa";
 import { configuredIssuer, createPkcePair, discoverOidc, exchangeOidcCode, fetchJwks, verifyIdToken } from "./oidc";
 import { processSecurityOutbox } from "./outbox";
+import { configureContract, contractSummary, entitlementError, loadContract, recordUsage, releaseUsage, removeContract, usageStatus } from "./contracts";
+import { SAML_COOKIE, configureSaml, consumeSamlLoginState, createSamlAuthorizationRequest, disableSaml, loadSamlConfig, samlMaxBodyBytes, samlMetadataXml, samlStateSeconds, samlStatus, validateSamlResponse } from "./saml";
 import {
 	changePassword,
 	configureSiem,
@@ -35,6 +37,22 @@ import {
 	stepUp,
 	testSiem
 } from "./enterprise";
+import {
+	acknowledgeMonitoringIncident,
+	createMonitoringAsset,
+	deleteMonitoringAsset,
+	getMonitoringAsset,
+	getMonitoringIncident,
+	ingestMonitoringObservation,
+	listMonitoringAssets,
+	listMonitoringIncidents,
+	listMonitoringObservations,
+	monitoringStatus,
+	resolveMonitoringIncident,
+	rotateMonitoringAssetToken,
+	updateMonitoringAsset,
+	updateMonitoringConfig
+} from "./monitoring";
 import { createScimToken, handleScimRequest, listScimTokens, revokeScimToken } from "./scim";
 import {
 	can,
@@ -145,6 +163,10 @@ function mfaCookie(value: string, maxAge: number): string {
 
 function oidcCookie(value: string, maxAge: number): string {
 	return makeCookie(OIDC_COOKIE, value, maxAge);
+}
+
+function samlCookie(value: string, maxAge: number): string {
+	return `${SAML_COOKIE}=${value}; Path=/; Max-Age=${maxAge}; HttpOnly; Secure; SameSite=None`;
 }
 
 function jsonWithCookies(data: unknown, status: number, cookies: string[]): Response {
@@ -290,7 +312,9 @@ async function limited(env: Env, request: Request, action: string, identity = ""
 			env.DB.prepare("DELETE FROM password_resets WHERE expires_at <= ? OR used_at IS NOT NULL").bind(now),
 			env.DB.prepare("DELETE FROM invitations WHERE expires_at <= ? OR (accepted_at IS NOT NULL AND accepted_at <= ?)").bind(now, now - 30 * 86400),
 			env.DB.prepare("DELETE FROM mfa_challenges WHERE expires_at <= ?").bind(now),
-			env.DB.prepare("DELETE FROM oidc_login_states WHERE expires_at <= ?").bind(now)
+			env.DB.prepare("DELETE FROM oidc_login_states WHERE expires_at <= ?").bind(now),
+			env.DB.prepare("DELETE FROM saml_login_states WHERE expires_at <= ?").bind(now),
+			env.DB.prepare("DELETE FROM saml_cache WHERE expires_at <= ?").bind(now * 1000)
 		]);
 	} catch (error) {
 		logInternalError(request, "rate_limit_cleanup", error);
@@ -707,11 +731,25 @@ async function acceptInvitation(request: Request, env: Env): Promise<Response> {
 	const inviteHash = await sha256(token);
 	const invitation = await env.DB.prepare("SELECT id, organization_id, email, role FROM invitations WHERE token_hash = ? AND accepted_at IS NULL AND expires_at > ?").bind(inviteHash, nowSeconds()).first<{ id: string; organization_id: string; email: string; role: Role }>();
 	if (!invitation || invitation.email !== session.user.email) return fail("Invitation is invalid or expired", 400);
-	const result = await env.DB.batch([
-		env.DB.prepare("INSERT OR IGNORE INTO organization_members (organization_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)").bind(invitation.organization_id, session.user.id, invitation.role, nowSeconds()),
-		env.DB.prepare("UPDATE invitations SET accepted_at = ? WHERE id = ? AND accepted_at IS NULL AND expires_at > ?").bind(nowSeconds(), invitation.id, nowSeconds())
-	]);
-	if ((result[1]?.meta.changes ?? 0) !== 1) return fail("Invitation is invalid or expired", 400);
+	const existingMember = await env.DB.prepare("SELECT 1 AS present FROM organization_members WHERE organization_id = ? AND user_id = ?").bind(invitation.organization_id, session.user.id).first<{ present: number }>();
+	if (!existingMember) {
+		const blocked = await entitlementError(env, invitation.organization_id, "seats");
+		if (blocked) return blocked;
+	}
+	const acceptedAt = nowSeconds();
+	const statements = [];
+	if (!existingMember) statements.push(env.DB.prepare("INSERT OR IGNORE INTO organization_members (organization_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)").bind(invitation.organization_id, session.user.id, invitation.role, acceptedAt));
+	statements.push(env.DB.prepare("UPDATE invitations SET accepted_at = ? WHERE id = ? AND accepted_at IS NULL AND expires_at > ?").bind(acceptedAt, invitation.id, acceptedAt));
+	let result;
+	try {
+		result = await env.DB.batch(statements);
+	} catch (error) {
+		const message = error instanceof Error ? error.message : "";
+		if (message.includes("entitlement_limit_exceeded") || message.includes("contract_not_active")) return fail("Enterprise plan seat limit reached or contract is not active", 402);
+		throw error;
+	}
+	const invitationUpdateIndex = existingMember ? 0 : 1;
+	if ((result[invitationUpdateIndex]?.meta.changes ?? 0) !== 1) return fail("Invitation is invalid or expired", 400);
 	await logEvent(env, invitation.organization_id, session.user.id, "member.invitation_accepted");
 	return json({ organizationId: invitation.organization_id });
 }
@@ -802,6 +840,8 @@ async function inviteMember(request: Request, env: Env, orgId: string, actor: Se
 	const existing = await env.DB.prepare("SELECT user_id FROM organization_members WHERE organization_id = ? AND user_id IN (SELECT id FROM users WHERE email = ?)").bind(orgId, email).first<{ user_id: string }>();
 	const pending = await env.DB.prepare("SELECT id FROM invitations WHERE organization_id = ? AND email = ? AND accepted_at IS NULL AND expires_at > ?").bind(orgId, email, nowSeconds()).first<{ id: string }>();
 	if (existing || pending) return json({ message: GENERIC_INVITATION_MESSAGE }, 201);
+	const seatBlocked = await entitlementError(env, orgId, "seats");
+	if (seatBlocked) return seatBlocked;
 	const token = randomToken();
 	const tokenHash = await sha256(token);
 	const id = crypto.randomUUID();
@@ -893,7 +933,7 @@ async function transferOwnership(request: Request, env: Env, orgId: string, acto
 				"UPDATE organization_members SET role = 'owner' WHERE organization_id = ? AND user_id = ? AND role != 'owner' AND EXISTS (SELECT 1 FROM organization_members a WHERE a.organization_id = ? AND a.user_id = ? AND a.role = 'admin')"
 			).bind(orgId, targetId, orgId, actor.user.id),
 			env.DB.prepare(
-				"INSERT INTO organization_transfer_guards (id, organization_id, actor_user_id, target_user_id, created_at) VALUES (CASE WHEN (SELECT COUNT(*) FROM organization_members WHERE organization_id = ? AND role = 'owner' AND user_id = ?) = 1 AND (SELECT COUNT(*) FROM organization_members WHERE organization_id = ? AND role = 'admin' AND user_id = ?) = 1 AND (SELECT COUNT(*) FROM organization_members WHERE organization_id = ? AND user_id IN (?, ?)) = 2 THEN 1 ELSE 0 END, ?, ?, ?, ?)"
+				"INSERT INTO organization_transfer_guards (id, organization_id, actor_user_id, target_user_id, created_at) VALUES (CASE WHEN changes() = 1 AND (SELECT COUNT(*) FROM organization_members WHERE organization_id = ? AND role = 'owner' AND user_id = ?) = 1 AND (SELECT COUNT(*) FROM organization_members WHERE organization_id = ? AND role = 'admin' AND user_id = ?) = 1 AND (SELECT COUNT(*) FROM organization_members WHERE organization_id = ? AND user_id IN (?, ?)) = 2 THEN 1 ELSE 0 END, ?, ?, ?, ?)"
 			).bind(orgId, targetId, orgId, actor.user.id, orgId, actor.user.id, targetId, orgId, actor.user.id, targetId, now),
 			env.DB.prepare("DELETE FROM organization_transfer_guards WHERE id = 1").bind(),
 			env.DB.prepare("INSERT INTO audit_logs (id, organization_id, actor_user_id, event_type, metadata_json, created_at) VALUES (?, ?, ?, 'organization.ownership_transferred', ?, ?)").bind(crypto.randomUUID(), orgId, actor.user.id, JSON.stringify({ new_owner_user_id: targetId }), now)
@@ -961,9 +1001,17 @@ async function createAssessment(request: Request, env: Env, orgId: string, sessi
 		: assessment.checks.some(check => check.status === "risk")
 			? "medium"
 			: "low";
-	await env.DB.prepare(
-		"INSERT INTO assessments (id, organization_id, created_by, outcome, severity, findings_json, rule_version, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
-	).bind(id, orgId, session.user.id, assessment.outcome, severity, JSON.stringify(assessment), "1.0", created).run();
+	const contract = await loadContract(env, orgId);
+	const reservation = contract ? await recordUsage(env, orgId, "assessments", id, created) : { ok: true as const, id: null };
+	if (!reservation.ok) return fail(reservation.error, reservation.status);
+	try {
+		await env.DB.prepare(
+			"INSERT INTO assessments (id, organization_id, created_by, outcome, severity, findings_json, rule_version, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+		).bind(id, orgId, session.user.id, assessment.outcome, severity, JSON.stringify(assessment), "1.0", created).run();
+	} catch (error) {
+		if (reservation.id) await releaseUsage(env, reservation.id);
+		throw error;
+	}
 	await logEvent(env, orgId, session.user.id, "assessment.created", { assessment_id: id, severity, outcome: assessment.outcome });
 	return json({ id, createdAt: created, severity, result: assessment }, 201);
 }
@@ -1092,8 +1140,8 @@ async function createAuditArchive(request: Request, env: Env, orgId: string, ses
 	const afterDays = auditArchiveAfterDays(env);
 	const cutoff = now - afterDays * 24 * 60 * 60;
 	const previous = await env.DB.prepare(
-		"SELECT MAX(period_end) AS period_end FROM audit_archives WHERE organization_id = ?"
-	).bind(orgId).first<{ period_end: number | null }>();
+		"SELECT MAX(period_end) AS period_end FROM audit_archives WHERE organization_id = ? AND period_end <= ?"
+	).bind(orgId, cutoff).first<{ period_end: number | null }>();
 	const periodStart = previous?.period_end ?? 0;
 	if (cutoff <= periodStart) return fail("No audit events are old enough to archive", 400);
 	const rows = await env.DB.prepare(
@@ -1500,8 +1548,9 @@ async function ssoCallback(request: Request, env: Env): Promise<Response> {
 		"SELECT id, role FROM invitations WHERE organization_id = ? AND email = ? AND accepted_at IS NULL AND expires_at > ?"
 	).bind(config.organization_id, email, now).first<{ id: string; role: Role }>();
 	const identity = await env.DB.prepare(
-		"SELECT id, user_id FROM sso_identities WHERE issuer = ? AND subject = ?"
-	).bind(discovery.issuer, claims.sub).first<{ id: string; user_id: string }>();
+		"SELECT id, user_id, disabled_at FROM sso_identities WHERE issuer = ? AND subject = ?"
+	).bind(discovery.issuer, claims.sub).first<{ id: string; user_id: string; disabled_at: number | null }>();
+	if (identity?.disabled_at !== null && identity?.disabled_at !== undefined) return ssoFailure(403);
 	let userId: string;
 	let userEmail: string;
 	let userName: string;
@@ -1544,16 +1593,28 @@ async function ssoCallback(request: Request, env: Env): Promise<Response> {
 	let role = await organizationRole(env, config.organization_id, userId);
 	let provisioned = false;
 	if (!role) {
+		const blocked = await entitlementError(env, config.organization_id, "seats");
+		if (blocked) return ssoFailure(blocked.status);
 		if (invitation) {
 			role = invitation.role;
-			await env.DB.batch([
-				env.DB.prepare("INSERT OR IGNORE INTO organization_members (organization_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)").bind(config.organization_id, userId, invitation.role, now),
-				env.DB.prepare("UPDATE invitations SET accepted_at = ? WHERE id = ? AND accepted_at IS NULL").bind(now, invitation.id)
-			]);
+			try {
+				await env.DB.batch([
+					env.DB.prepare("INSERT OR IGNORE INTO organization_members (organization_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)").bind(config.organization_id, userId, invitation.role, now),
+					env.DB.prepare("UPDATE invitations SET accepted_at = ? WHERE id = ? AND accepted_at IS NULL").bind(now, invitation.id)
+				]);
+			} catch (error) {
+				const message = error instanceof Error ? error.message : "";
+				return ssoFailure(message.includes("entitlement_limit_exceeded") ? 402 : 403);
+			}
 			provisioned = true;
 		} else if (config.auto_provision) {
 			role = config.default_role === "analyst" ? "analyst" : "viewer";
-			await env.DB.prepare("INSERT OR IGNORE INTO organization_members (organization_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)").bind(config.organization_id, userId, role, now).run();
+			try {
+				await env.DB.prepare("INSERT OR IGNORE INTO organization_members (organization_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)").bind(config.organization_id, userId, role, now).run();
+			} catch (error) {
+				const message = error instanceof Error ? error.message : "";
+				return ssoFailure(message.includes("entitlement_limit_exceeded") ? 402 : 403);
+			}
 			provisioned = true;
 		} else return ssoFailure(403);
 	}
@@ -1568,6 +1629,167 @@ async function ssoCallback(request: Request, env: Env): Promise<Response> {
 	headers.append("Set-Cookie", oidcCookie("", 0));
 	headers.set("Cache-Control", "no-store");
 	return new Response(null, { status: 302, headers });
+}
+
+async function samlStart(request: Request, env: Env): Promise<Response> {
+	const url = new URL(request.url);
+	const orgId = url.searchParams.get("organizationId")?.trim() ?? "";
+	if (!orgId || orgId.length > 100) return fail("organizationId is required", 400);
+	const origin = configuredAppOrigin(env.APP_ORIGIN);
+	if (!origin) return fail("SSO is not configured for this deployment", 503);
+	const limit = await rateLimitedResponse(env, request, "saml-start", orgId, 30);
+	if (limit) return limit;
+	const config = await loadSamlConfig(env, orgId);
+	if (!config || config.enabled !== 1) return fail("SAML SSO is not enabled for this organization", 404);
+	const authorization = await createSamlAuthorizationRequest(env, config, origin);
+	if (!authorization) return fail("SAML sign-in request could not be created", 503);
+	const now = nowSeconds();
+	await env.DB.batch([
+		env.DB.prepare("DELETE FROM saml_login_states WHERE expires_at <= ?").bind(now),
+		env.DB.prepare("DELETE FROM saml_cache WHERE expires_at <= ?").bind(Date.now()),
+		env.DB.prepare("INSERT INTO saml_login_states (id, organization_id, relay_state_hash, browser_hash, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)")
+			.bind(crypto.randomUUID(), orgId, await sha256(authorization.relayState), await sha256(authorization.binding), now, now + samlStateSeconds())
+	]);
+	const headers = new Headers();
+	headers.set("Location", authorization.url);
+	headers.append("Set-Cookie", samlCookie(authorization.binding, samlStateSeconds()));
+	headers.set("Cache-Control", "no-store");
+	return new Response(null, { status: 302, headers });
+}
+
+async function samlCallback(request: Request, env: Env): Promise<Response> {
+	const declared = request.headers.get("content-length");
+	if (declared !== null && (!/^\d+$/.test(declared) || Number(declared) > samlMaxBodyBytes())) return ssoFailure(413);
+	const contentType = request.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+	if (contentType !== "application/x-www-form-urlencoded") return ssoFailure(415);
+	const bodyText = await request.text();
+	if (new TextEncoder().encode(bodyText).byteLength > samlMaxBodyBytes()) return ssoFailure(413);
+	const form = new URLSearchParams(bodyText);
+	const samlResponse = form.get("SAMLResponse") ?? "";
+	const relayState = form.get("RelayState") ?? "";
+	if (!samlResponse || !relayState || samlResponse.length > samlMaxBodyBytes() || relayState.length > 500) return ssoFailure();
+	const binding = getCookie(request, SAML_COOKIE);
+	if (!binding || binding.length > 200) return ssoFailure();
+	const orgId = await consumeSamlLoginState(env, relayState, binding);
+	if (!orgId) return ssoFailure();
+	const config = await loadSamlConfig(env, orgId);
+	const origin = configuredAppOrigin(env.APP_ORIGIN);
+	if (!config || config.enabled !== 1 || !origin) return ssoFailure(403);
+	const identity = await validateSamlResponse(env, config, origin, samlResponse, relayState);
+	if (!identity) return ssoFailure();
+
+	const now = nowSeconds();
+	const invitation = await env.DB.prepare(
+		"SELECT id, role FROM invitations WHERE organization_id = ? AND email = ? AND accepted_at IS NULL AND expires_at > ?"
+	).bind(orgId, identity.email, now).first<{ id: string; role: Role }>();
+	const existingIdentity = await env.DB.prepare(
+		"SELECT id, user_id, disabled_at FROM sso_identities WHERE issuer = ? AND subject = ?"
+	).bind(identity.issuer, identity.subject).first<{ id: string; user_id: string; disabled_at: number | null }>();
+	let userId: string;
+	let userEmail: string;
+	let userName: string;
+	let createdUser = false;
+	let linkedIdentity = false;
+	if (existingIdentity) {
+		if (existingIdentity.disabled_at !== null) return ssoFailure(403);
+		const user = await env.DB.prepare("SELECT id, email, display_name FROM users WHERE id = ? AND disabled_at IS NULL")
+			.bind(existingIdentity.user_id).first<{ id: string; email: string; display_name: string }>();
+		if (!user) return ssoFailure(403);
+		userId = user.id;
+		userEmail = user.email;
+		userName = user.display_name;
+		await env.DB.prepare("UPDATE sso_identities SET last_login_at = ?, email = ? WHERE id = ?").bind(now, identity.email, existingIdentity.id).run();
+	} else {
+		const existing = await env.DB.prepare("SELECT id, email, display_name FROM users WHERE email = ? AND disabled_at IS NULL")
+			.bind(identity.email).first<{ id: string; email: string; display_name: string }>();
+		if (existing) {
+			const otherIdentity = await env.DB.prepare("SELECT id FROM sso_identities WHERE user_id = ? AND issuer = ?")
+				.bind(existing.id, identity.issuer).first<{ id: string }>();
+			if (otherIdentity) return ssoFailure(409);
+			const currentRole = await organizationRole(env, orgId, existing.id);
+			if (!currentRole && config.auto_provision !== 1 && !invitation) return ssoFailure(403);
+			await env.DB.prepare(
+				"INSERT INTO sso_identities (id, user_id, organization_id, issuer, subject, email, created_at, last_login_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+			).bind(crypto.randomUUID(), existing.id, orgId, identity.issuer, identity.subject, identity.email, now, now).run();
+			userId = existing.id;
+			userEmail = existing.email;
+			userName = existing.display_name;
+			linkedIdentity = true;
+		} else {
+			if (config.auto_provision !== 1 && !invitation) return ssoFailure(403);
+			userId = crypto.randomUUID();
+			userEmail = identity.email;
+			userName = identity.displayName;
+			const randomPassword = await hashPassword(randomToken(48));
+			try {
+				await env.DB.batch([
+					env.DB.prepare("INSERT INTO users (id, email, display_name, password_hash, created_at, last_login_at) VALUES (?, ?, ?, ?, ?, ?)").bind(userId, identity.email, identity.displayName, randomPassword, now, now),
+					env.DB.prepare("INSERT INTO sso_identities (id, user_id, organization_id, issuer, subject, email, created_at, last_login_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").bind(crypto.randomUUID(), userId, orgId, identity.issuer, identity.subject, identity.email, now, now)
+				]);
+			} catch {
+				return ssoFailure(409);
+			}
+			createdUser = true;
+		}
+	}
+	let role = await organizationRole(env, orgId, userId);
+	let provisioned = false;
+	if (!role) {
+		const blocked = await entitlementError(env, orgId, "seats");
+		if (blocked) return ssoFailure(blocked.status);
+		if (invitation) {
+			role = invitation.role;
+			try {
+				await env.DB.batch([
+					env.DB.prepare("INSERT OR IGNORE INTO organization_members (organization_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)").bind(orgId, userId, invitation.role, now),
+					env.DB.prepare("UPDATE invitations SET accepted_at = ? WHERE id = ? AND accepted_at IS NULL").bind(now, invitation.id)
+				]);
+			} catch (error) {
+				const message = error instanceof Error ? error.message : "";
+				return ssoFailure(message.includes("entitlement_limit_exceeded") ? 402 : 403);
+			}
+			provisioned = true;
+		} else if (config.auto_provision === 1) {
+			role = config.default_role === "analyst" ? "analyst" : "viewer";
+			try {
+				await env.DB.prepare("INSERT OR IGNORE INTO organization_members (organization_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)").bind(orgId, userId, role, now).run();
+			} catch (error) {
+				const message = error instanceof Error ? error.message : "";
+				return ssoFailure(message.includes("entitlement_limit_exceeded") ? 402 : 403);
+			}
+			provisioned = true;
+		} else return ssoFailure(403);
+	}
+	const session = await createSession(env, request, { id: userId, email: userEmail, name: userName }, orgId);
+	await env.DB.prepare("UPDATE users SET last_login_at = ? WHERE id = ?").bind(now, userId).run();
+	await logEvent(env, orgId, userId, "sso.login", { provider: config.provider_name, protocol: "saml", provisioned, linked: linkedIdentity, created_user: createdUser });
+	if (provisioned) await logEvent(env, orgId, userId, "member.sso_provisioned", { role, protocol: "saml" });
+	if (linkedIdentity) await logEvent(env, orgId, userId, "sso.identity_linked", { protocol: "saml" });
+	const headers = new Headers();
+	headers.set("Location", `${origin}/`);
+	headers.append("Set-Cookie", cookie(session.token, SESSION_SECONDS));
+	headers.append("Set-Cookie", samlCookie("", 0));
+	headers.set("Cache-Control", "no-store");
+	return new Response(null, { status: 302, headers });
+}
+
+async function samlMetadata(request: Request, env: Env, pathname: string): Promise<Response> {
+	if (request.method !== "GET") return fail("Method not allowed", 405);
+	const prefix = "/api/auth/saml/metadata/";
+	let orgId: string;
+	try {
+		orgId = decodeURIComponent(pathname.slice(prefix.length));
+	} catch {
+		return fail("Not found", 404);
+	}
+	if (!orgId || orgId.length > 100) return fail("Not found", 404);
+	const config = await loadSamlConfig(env, orgId);
+	if (!config || config.enabled !== 1) return fail("Not found", 404);
+	const origin = configuredAppOrigin(env.APP_ORIGIN);
+	if (!origin) return fail("SSO is not configured for this deployment", 503);
+	const xml = samlMetadataXml(env, config, origin);
+	if (!xml) return fail("SAML metadata is unavailable", 503);
+	return new Response(xml, { status: 200, headers: { "Content-Type": "application/samlmetadata+xml; charset=utf-8", "Cache-Control": "no-store" } });
 }
 
 async function organizationRoute(request: Request, env: Env, url: URL, parts: string[], context?: ExecutionContext): Promise<Response> {
@@ -1778,6 +2000,38 @@ async function organizationRoute(request: Request, env: Env, url: URL, parts: st
 		}
 		return fail("Method not allowed", 405);
 	}
+	if (endpoint === "saml" && parts.length === 4) {
+		const auth = await requireRole(env, request, orgId, "org:manage");
+		if (auth instanceof Response) return auth;
+		if (request.method === "GET") return samlStatus(env, orgId);
+		if (request.method === "PUT") {
+			const step = requireStepUp(auth.session);
+			if (step) return step;
+			return configureSaml(request, env, orgId, auth.session);
+		}
+		if (request.method === "DELETE") {
+			const step = requireStepUp(auth.session);
+			if (step) return step;
+			return disableSaml(request, env, orgId, auth.session);
+		}
+		return fail("Method not allowed", 405);
+	}
+	if (endpoint === "contract" && parts.length === 4) {
+		const auth = await requireRole(env, request, orgId, "org:manage");
+		if (auth instanceof Response) return auth;
+		if (request.method === "GET") return contractSummary(env, orgId);
+		if (auth.role !== "owner") return fail("Only the organization owner can manage enterprise contracts", 403);
+		const step = requireStepUp(auth.session);
+		if (step) return step;
+		if (request.method === "PUT") return configureContract(request, env, orgId, auth.session);
+		if (request.method === "DELETE") return removeContract(request, env, orgId, auth.session);
+		return fail("Method not allowed", 405);
+	}
+	if (endpoint === "usage" && parts.length === 4 && request.method === "GET") {
+		const auth = await requireRole(env, request, orgId, "org:manage");
+		if (auth instanceof Response) return auth;
+		return usageStatus(env, orgId);
+	}
 	if (endpoint === "siem" && parts.length === 4) {
 		const auth = await requireRole(env, request, orgId, "org:manage");
 		if (auth instanceof Response) return auth;
@@ -1850,6 +2104,84 @@ async function organizationRoute(request: Request, env: Env, url: URL, parts: st
 		const step = requireStepUp(auth.session);
 		if (step) return step;
 		return governanceExport(env, orgId, auth.session);
+	}
+	if (endpoint === "monitoring") {
+		const resource = parts[4] ?? "";
+		if (resource === "status" && parts.length === 5 && request.method === "GET") {
+			const auth = await requireRole(env, request, orgId, "org:read");
+			if (auth instanceof Response) return auth;
+			return monitoringStatus(env, orgId);
+		}
+		if (resource === "config" && parts.length === 5 && request.method === "PATCH") {
+			const auth = await requireRole(env, request, orgId, "org:manage");
+			if (auth instanceof Response) return auth;
+			const step = requireStepUp(auth.session);
+			if (step) return step;
+			return updateMonitoringConfig(request, env, orgId, auth.session);
+		}
+		if (resource === "assets" && parts.length === 5) {
+			if (request.method === "GET") {
+				const auth = await requireRole(env, request, orgId, "org:read");
+				if (auth instanceof Response) return auth;
+				return listMonitoringAssets(env, orgId);
+			}
+			if (request.method === "POST") {
+				const auth = await requireRole(env, request, orgId, "org:manage");
+				if (auth instanceof Response) return auth;
+				const step = requireStepUp(auth.session);
+				if (step) return step;
+				const limit = await rateLimitedResponse(env, request, "monitoring-asset", auth.session.user.id, 20);
+				if (limit) return limit;
+				return createMonitoringAsset(request, env, orgId, auth.session);
+			}
+			return fail("Method not allowed", 405);
+		}
+		if (resource === "assets" && parts.length === 6) {
+			if (request.method === "GET") {
+				const auth = await requireRole(env, request, orgId, "org:read");
+				if (auth instanceof Response) return auth;
+				return getMonitoringAsset(env, orgId, parts[5]);
+			}
+			const auth = await requireRole(env, request, orgId, "org:manage");
+			if (auth instanceof Response) return auth;
+			const step = requireStepUp(auth.session);
+			if (step) return step;
+			if (request.method === "PATCH") return updateMonitoringAsset(request, env, orgId, parts[5], auth.session);
+			if (request.method === "DELETE") return deleteMonitoringAsset(request, env, orgId, parts[5], auth.session);
+			return fail("Method not allowed", 405);
+		}
+		if (resource === "assets" && parts.length === 7 && parts[6] === "rotate-token" && request.method === "POST") {
+			const auth = await requireRole(env, request, orgId, "org:manage");
+			if (auth instanceof Response) return auth;
+			const step = requireStepUp(auth.session);
+			if (step) return step;
+			return rotateMonitoringAssetToken(request, env, orgId, parts[5], auth.session);
+		}
+		if (resource === "observations" && parts.length === 5 && request.method === "GET") {
+			const auth = await requireRole(env, request, orgId, "org:read");
+			if (auth instanceof Response) return auth;
+			return listMonitoringObservations(request, env, orgId);
+		}
+		if (resource === "incidents" && parts.length === 5 && request.method === "GET") {
+			const auth = await requireRole(env, request, orgId, "org:read");
+			if (auth instanceof Response) return auth;
+			return listMonitoringIncidents(request, env, orgId);
+		}
+		if (resource === "incidents" && parts.length === 6 && request.method === "GET") {
+			const auth = await requireRole(env, request, orgId, "org:read");
+			if (auth instanceof Response) return auth;
+			return getMonitoringIncident(env, orgId, parts[5]);
+		}
+		if (resource === "incidents" && parts.length === 7 && ["acknowledge", "resolve"].includes(parts[6]) && request.method === "POST") {
+			const auth = await requireRole(env, request, orgId, "org:manage");
+			if (auth instanceof Response) return auth;
+			const step = requireStepUp(auth.session);
+			if (step) return step;
+			return parts[6] === "acknowledge"
+				? acknowledgeMonitoringIncident(request, env, orgId, parts[5], auth.session)
+				: resolveMonitoringIncident(request, env, orgId, parts[5], auth.session);
+		}
+		return fail("Not found", 404);
 	}
 	if (parts.length === 3) {
 		if (request.method === "GET") {
@@ -1962,8 +2294,9 @@ export async function handlePlatformRequest(request: Request, env: Env, context?
 			return fail("Website asset service unavailable", 502);
 		}
 	}
-	const machineBearer = /^Bearer\s+(agk_|ags_)/.test(request.headers.get("authorization") ?? "");
-	if (["POST", "PUT", "PATCH", "DELETE"].includes(request.method) && !machineBearer && !verifyOrigin(request, env)) return fail("Invalid request origin", 403);
+	const machineBearer = /^Bearer\s+(agk_|ags_|agm_)/.test(request.headers.get("authorization") ?? "");
+	const samlPostBack = url.pathname === "/api/auth/saml/callback" && request.method === "POST";
+	if (["POST", "PUT", "PATCH", "DELETE"].includes(request.method) && !machineBearer && !samlPostBack && !verifyOrigin(request, env)) return fail("Invalid request origin", 403);
 	try {
 		const pathname = url.pathname;
 		if (pathname === "/api/health") {
@@ -1975,11 +2308,15 @@ export async function handlePlatformRequest(request: Request, env: Env, context?
 		if (pathname === "/api/login/mfa" && request.method === "POST") return loginMfa(request, env, context);
 		if (pathname === "/api/auth/sso/start" && request.method === "GET") return ssoStart(request, env);
 		if (pathname === "/api/auth/sso/callback" && request.method === "GET") return ssoCallback(request, env);
+		if (pathname === "/api/auth/saml/start" && request.method === "GET") return samlStart(request, env);
+		if (pathname === "/api/auth/saml/callback" && request.method === "POST") return samlCallback(request, env);
+		if (pathname.startsWith("/api/auth/saml/metadata/") && request.method === "GET") return samlMetadata(request, env, pathname);
 		if (pathname === "/api/logout" && request.method === "POST") return logout(request, env);
 		if (pathname === "/api/forgot-password" && request.method === "POST") return forgotPassword(request, env, context);
 		if (pathname === "/api/reset-password" && request.method === "POST") return resetPassword(request, env, context);
 		if (pathname === "/api/invitations/accept" && request.method === "POST") return acceptInvitation(request, env);
 		if (pathname === "/api/session" && request.method === "GET") return sessionInfo(request, env);
+		if (pathname === "/api/monitoring/ingest" && request.method === "POST") return ingestMonitoringObservation(request, env);
 		if (pathname === "/api/account/mfa" && request.method === "GET") {
 			const session = await requireSession(request, env);
 			if (session instanceof Response) return session;

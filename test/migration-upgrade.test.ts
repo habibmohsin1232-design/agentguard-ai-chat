@@ -5,6 +5,9 @@ import { describe, expect, it } from "vitest";
 const MIGRATION_0001 = readFileSync("migrations/0001_platform.sql", "utf8");
 const MIGRATION_0002 = readFileSync("migrations/0002_governance.sql", "utf8");
 const MIGRATION_0003 = readFileSync("migrations/0003_operations.sql", "utf8");
+const MIGRATION_0004 = readFileSync("migrations/0004_enterprise.sql", "utf8");
+const MIGRATION_0005 = readFileSync("migrations/0005_monitoring.sql", "utf8");
+const ALL_MIGRATIONS = [MIGRATION_0001, MIGRATION_0002, MIGRATION_0003, MIGRATION_0004, MIGRATION_0005];
 
 function createDatabase(apply: string[] = [MIGRATION_0001]) {
 	const db = new DatabaseSync(":memory:");
@@ -20,6 +23,14 @@ function rows(db: DatabaseSync, table: string, columns: string, orderBy = "id") 
 
 function tableNames(db: DatabaseSync) {
 	return db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all().map(row => String(row.name));
+}
+
+function columnNames(db: DatabaseSync, table: string) {
+	return db.prepare(`PRAGMA table_info(${table})`).all().map(row => String(row.name));
+}
+
+function indexNames(db: DatabaseSync, table: string) {
+	return db.prepare(`PRAGMA index_list(${table})`).all().map(row => String(row.name));
 }
 
 function triggerNames(db: DatabaseSync) {
@@ -231,6 +242,167 @@ describe("migration 0001 to 0002 upgrade", () => {
 			expect(() => db.prepare("UPDATE audit_archives SET created_by = 'u1' WHERE id = 'ar2'").run()).toThrow(/append-only/);
 			expect(() => db.prepare("DELETE FROM audit_logs WHERE id = 'l1'").run()).toThrow(/append-only/);
 			expect(integrity(db)).toBe("ok");
+		} finally {
+			db.close();
+		}
+	});
+});
+
+describe("migration 0004 enterprise and 0005 monitoring upgrades", () => {
+	it("upgrades realistic 0001 data through 0002, 0003, 0004, and 0005 without data loss", () => {
+		const db = createDatabase();
+		try {
+			seedRealisticData(db);
+			const beforeUsers = rows(db, "users", "id, email, display_name, password_hash, created_at");
+			const beforeOrganizations = rows(db, "organizations", "id, name, created_at");
+			const beforeMembers = rows(db, "organization_members", "organization_id, user_id, role, joined_at", "organization_id, user_id");
+			const beforeSessions = rows(db, "sessions", "id, user_id, token_hash, csrf_hash, active_org_id, created_at, expires_at");
+			const beforeAssessments = rows(db, "assessments", "id, organization_id, created_by, outcome, severity, findings_json, rule_version, created_at");
+			const beforeAudit = rows(db, "audit_logs", "id, organization_id, actor_user_id, event_type, metadata_json, created_at");
+			const beforeInvitations = rows(db, "invitations", "id, organization_id, email, role, invited_by, token_hash, created_at, expires_at, accepted_at");
+
+			db.exec(MIGRATION_0002);
+			db.exec(MIGRATION_0003);
+			db.exec(MIGRATION_0004);
+			db.exec("PRAGMA foreign_keys = ON;");
+			expect(tableNames(db)).toEqual(expect.arrayContaining([
+				"organization_transfer_guards",
+				"user_mfa",
+				"mfa_recovery_codes",
+				"mfa_challenges",
+				"organization_sso_configs",
+				"oidc_login_states",
+				"sso_identities",
+				"api_keys",
+				"scim_tokens",
+				"scim_identities",
+				"security_event_outbox",
+				"organization_siem_webhooks"
+			]));
+			expect(columnNames(db, "users")).toEqual(expect.arrayContaining(["disabled_at", "last_login_at"]));
+			expect(columnNames(db, "sessions")).toEqual(expect.arrayContaining(["step_up_at"]));
+			expect(columnNames(db, "audit_archives")).toEqual(expect.arrayContaining(["hmac_sha256"]));
+			expect(indexNames(db, "api_keys")).toEqual(expect.arrayContaining(["api_keys_org_idx", "api_keys_hash_idx"]));
+			expect(indexNames(db, "scim_tokens")).toEqual(expect.arrayContaining(["scim_tokens_org_idx"]));
+			expect(indexNames(db, "scim_identities")).toEqual(expect.arrayContaining(["scim_identities_external_idx"]));
+			expect(indexNames(db, "security_event_outbox")).toEqual(expect.arrayContaining(["security_event_outbox_due_idx", "security_event_outbox_org_idx"]));
+			expect(indexNames(db, "audit_archives")).toEqual(expect.arrayContaining(["audit_archives_org_window_idx", "audit_archives_org_created_idx"]));
+			expect(indexNames(db, "mfa_recovery_codes")).toEqual(expect.arrayContaining(["mfa_recovery_codes_user_idx"]));
+			expect(indexNames(db, "oidc_login_states")).toEqual(expect.arrayContaining(["oidc_login_states_expiry_idx"]));
+			expect(indexNames(db, "sso_identities")).toEqual(expect.arrayContaining(["sso_identities_user_org_idx"]));
+			expect(triggerNames(db)).toEqual(expect.arrayContaining(["audit_archives_no_overlap", "audit_archives_no_update", "audit_archives_no_delete", "audit_logs_no_update", "audit_logs_no_delete"]));
+
+			db.exec(MIGRATION_0005);
+			db.exec("PRAGMA foreign_keys = ON;");
+			expect(tableNames(db)).toEqual(expect.arrayContaining([
+				"monitoring_assets",
+				"monitoring_observations",
+				"monitoring_incidents",
+				"monitoring_incident_history"
+			]));
+			expect(columnNames(db, "organizations")).toEqual(expect.arrayContaining(["monitoring_retention_days"]));
+			expect(indexNames(db, "monitoring_assets")).toEqual(expect.arrayContaining(["monitoring_assets_org_idx", "monitoring_assets_org_status_idx", "monitoring_assets_token_idx"]));
+			expect(indexNames(db, "monitoring_observations")).toEqual(expect.arrayContaining(["monitoring_observations_asset_idx", "monitoring_observations_retention_idx"]));
+			expect(indexNames(db, "monitoring_incidents")).toEqual(expect.arrayContaining(["monitoring_incidents_active_dedupe_idx", "monitoring_incidents_org_status_idx", "monitoring_incidents_asset_idx"]));
+			expect(indexNames(db, "monitoring_incident_history")).toEqual(expect.arrayContaining(["monitoring_incident_history_incident_idx", "monitoring_incident_history_org_idx"]));
+
+			expect(rows(db, "users", "id, email, display_name, password_hash, created_at")).toEqual(beforeUsers);
+			expect(rows(db, "organizations", "id, name, created_at")).toEqual(beforeOrganizations);
+			expect(rows(db, "organization_members", "organization_id, user_id, role, joined_at", "organization_id, user_id")).toEqual(beforeMembers);
+			expect(rows(db, "sessions", "id, user_id, token_hash, csrf_hash, active_org_id, created_at, expires_at")).toEqual(beforeSessions);
+			expect(rows(db, "assessments", "id, organization_id, created_by, outcome, severity, findings_json, rule_version, created_at")).toEqual(beforeAssessments);
+			expect(rows(db, "audit_logs", "id, organization_id, actor_user_id, event_type, metadata_json, created_at")).toEqual(beforeAudit);
+			expect(rows(db, "invitations", "id, organization_id, email, role, invited_by, token_hash, created_at, expires_at, accepted_at")).toEqual(beforeInvitations);
+			const organizations = db.prepare("SELECT id, assessment_retention_days, chat_retention_days, monitoring_retention_days FROM organizations ORDER BY id").all();
+			expect(organizations).toEqual([
+				{ id: "o1", assessment_retention_days: 365, chat_retention_days: null, monitoring_retention_days: 90 },
+				{ id: "o2", assessment_retention_days: 365, chat_retention_days: null, monitoring_retention_days: 90 }
+			]);
+			const users = db.prepare("SELECT id, disabled_at, last_login_at FROM users ORDER BY id").all();
+			expect(users).toEqual([
+				{ id: "u1", disabled_at: null, last_login_at: null },
+				{ id: "u2", disabled_at: null, last_login_at: null },
+				{ id: "u3", disabled_at: null, last_login_at: null }
+			]);
+			const sessions = db.prepare("SELECT id, step_up_at FROM sessions ORDER BY id").all();
+			expect(sessions).toEqual([
+				{ id: "s1", step_up_at: null },
+				{ id: "s2", step_up_at: null }
+			]);
+			expect(integrity(db)).toBe("ok");
+			expect(foreignKeyViolations(db)).toEqual([]);
+		} finally {
+			db.close();
+		}
+	});
+
+	it("enforces enterprise constraints, archive integrity, and ownership invariants", () => {
+		const db = createDatabase(ALL_MIGRATIONS);
+		try {
+			seedRealisticData(db);
+			const now = 1_800_000_000;
+
+			// Ownership: one owner per organization and only the fixed transfer guard id.
+			expect(() => db.prepare("UPDATE organization_members SET role = 'owner' WHERE organization_id = 'o1' AND user_id = 'u2'").run()).toThrow();
+			expect(() => db.prepare("INSERT INTO organization_transfer_guards (id, organization_id, actor_user_id, target_user_id, created_at) VALUES (2, 'o1', 'u1', 'u2', ?)").run(now)).toThrow();
+			db.prepare("INSERT INTO organization_transfer_guards (id, organization_id, actor_user_id, target_user_id, created_at) VALUES (1, 'o1', 'u1', 'u2', ?)").run(now);
+			db.prepare("DELETE FROM organization_transfer_guards WHERE id = 1").run();
+
+			// MFA structures and checks.
+			expect(() => db.prepare("INSERT INTO user_mfa (user_id, secret_encrypted, enabled, created_at, updated_at) VALUES ('u1', 'ciphertext', 2, ?, ?)").run(now, now)).toThrow();
+			db.prepare("INSERT INTO user_mfa (user_id, secret_encrypted, enabled, created_at, updated_at) VALUES ('u1', 'ciphertext', 0, ?, ?)").run(now, now);
+			expect(() => db.prepare("INSERT INTO mfa_recovery_codes (id, user_id, code_hash, created_at) VALUES ('rc1', 'u1', 'hash', ?)").run(now)).not.toThrow();
+			expect(() => db.prepare("INSERT INTO mfa_recovery_codes (id, user_id, code_hash, created_at) VALUES ('rc2', 'u1', 'hash', ?)").run(now)).toThrow();
+			expect(() => db.prepare("INSERT INTO mfa_challenges (id, user_id, token_hash, attempts, expires_at, created_at) VALUES ('mc1', 'u1', 'token', -1, ?, ?)").run(now, now)).toThrow();
+
+			// OIDC state and identity uniqueness.
+			db.prepare("INSERT INTO organization_sso_configs (organization_id, provider_name, issuer, client_id, client_secret_encrypted, created_at, updated_at) VALUES ('o1', 'Test IdP', 'https://idp.example.test', 'client', 'ciphertext', ?, ?)").run(now, now);
+			expect(() => db.prepare("INSERT INTO organization_sso_configs (organization_id, provider_name, issuer, client_id, client_secret_encrypted, created_at, updated_at) VALUES ('o1', 'Duplicate', 'https://idp.example.test', 'client2', 'ciphertext', ?, ?)").run(now, now)).toThrow();
+			db.prepare("INSERT INTO oidc_login_states (id, organization_id, state_hash, browser_hash, nonce, code_verifier_encrypted, redirect_uri, created_at, expires_at) VALUES ('st1', 'o1', 'state-hash', 'browser-hash', 'nonce', 'verifier', 'https://agentguard.test/api/auth/sso/callback', ?, ?)").run(now, now + 600);
+			expect(() => db.prepare("INSERT INTO oidc_login_states (id, organization_id, state_hash, browser_hash, nonce, code_verifier_encrypted, redirect_uri, created_at, expires_at) VALUES ('st2', 'o1', 'state-hash', 'browser-hash-2', 'nonce', 'verifier', 'https://agentguard.test/api/auth/sso/callback', ?, ?)").run(now, now + 600)).toThrow();
+			db.prepare("INSERT INTO sso_identities (id, user_id, organization_id, issuer, subject, email, created_at, last_login_at) VALUES ('si1', 'u1', 'o1', 'https://idp.example.test', 'subject-1', 'owner@example.test', ?, ?)").run(now, now);
+			expect(() => db.prepare("INSERT INTO sso_identities (id, user_id, organization_id, issuer, subject, email, created_at, last_login_at) VALUES ('si2', 'u2', 'o1', 'https://idp.example.test', 'subject-1', 'analyst@example.test', ?, ?)").run(now, now)).toThrow();
+
+			// API keys are hashed and unique.
+			db.prepare("INSERT INTO api_keys (id, organization_id, name, key_prefix, token_hash, scopes_json, created_by, created_at, expires_at) VALUES ('ak1', 'o1', 'Key', 'prefix1', 'key-hash-1', '[\"org:read\"]', 'u1', ?, ?)").run(now, now + 3600);
+			expect(() => db.prepare("INSERT INTO api_keys (id, organization_id, name, key_prefix, token_hash, scopes_json, created_by, created_at, expires_at) VALUES ('ak2', 'o1', 'Key 2', 'prefix2', 'key-hash-1', '[\"org:read\"]', 'u1', ?, ?)").run(now, now + 3600)).toThrow();
+
+			// SCIM tokens and identities are tenant scoped.
+			db.prepare("INSERT INTO scim_tokens (id, organization_id, name, token_prefix, token_hash, role, created_by, created_at) VALUES ('stok1', 'o1', 'SCIM', 'prefix1', 'scim-hash-1', 'viewer', 'u1', ?)").run(now);
+			expect(() => db.prepare("INSERT INTO scim_tokens (id, organization_id, name, token_prefix, token_hash, role, created_by, created_at) VALUES ('stok2', 'o2', 'SCIM duplicate', 'prefix2', 'scim-hash-1', 'viewer', 'u3', ?)").run(now)).toThrow();
+			db.prepare("INSERT INTO scim_identities (organization_id, user_id, external_id, user_name, created_at, updated_at) VALUES ('o1', 'u2', 'ext-1', 'analyst@example.test', ?, ?)").run(now, now);
+			expect(() => db.prepare("INSERT INTO scim_identities (organization_id, user_id, external_id, user_name, created_at, updated_at) VALUES ('o1', 'u1', 'ext-2', 'analyst@example.test', ?, ?)").run(now, now)).toThrow();
+
+			// Outbox status and attempt checks.
+			expect(() => db.prepare("INSERT INTO security_event_outbox (id, organization_id, event_type, created_at, available_at, attempts, status) VALUES ('ob-bad', 'o1', 'auth.login', ?, ?, 0, 'unknown')").run(now, now)).toThrow();
+			expect(() => db.prepare("INSERT INTO security_event_outbox (id, organization_id, event_type, created_at, available_at, attempts, status) VALUES ('ob-bad2', 'o1', 'auth.login', ?, ?, -1, 'pending')").run(now, now)).toThrow();
+			db.prepare("INSERT INTO security_event_outbox (id, organization_id, event_type, created_at, available_at, attempts, max_attempts, status) VALUES ('ob1', 'o1', 'auth.login', ?, ?, 0, 5, 'pending')").run(now, now);
+
+			// Audit archive tamper and overlap protections.
+			db.prepare("INSERT INTO audit_archives (id, organization_id, period_start, period_end, event_count, digest_sha256, hmac_sha256, entries_json, created_by, created_at) VALUES ('ar1', 'o1', 100, 200, 1, 'digest-1', 'hmac-1', '[]', 'u1', ?)").run(now);
+			expect(() => db.prepare("UPDATE audit_archives SET digest_sha256 = 'tampered' WHERE id = 'ar1'").run()).toThrow(/append-only/);
+			expect(() => db.prepare("UPDATE audit_archives SET hmac_sha256 = 'tampered' WHERE id = 'ar1'").run()).toThrow(/append-only/);
+			expect(() => db.prepare("DELETE FROM audit_archives WHERE id = 'ar1'").run()).toThrow(/append-only/);
+			expect(() => db.prepare("INSERT INTO audit_archives (id, organization_id, period_start, period_end, event_count, digest_sha256, hmac_sha256, entries_json, created_by, created_at) VALUES ('ar-overlap', 'o1', 150, 250, 1, 'digest-2', 'hmac-2', '[]', 'u1', ?)").run(now)).toThrow(/overlap/);
+			expect(() => db.prepare("INSERT INTO audit_archives (id, organization_id, period_start, period_end, event_count, digest_sha256, hmac_sha256, entries_json, created_by, created_at) VALUES ('ar2', 'o1', 200, 300, 1, 'digest-2', 'hmac-2', '[]', 'u1', ?)").run(now)).not.toThrow();
+			expect(() => db.prepare("INSERT INTO audit_archives (id, organization_id, period_start, period_end, event_count, digest_sha256, hmac_sha256, entries_json, created_by, created_at) VALUES ('ar-dup', 'o1', 200, 300, 1, 'digest-3', 'hmac-3', '[]', 'u1', ?)").run(now)).toThrow();
+
+			// Monitoring tenant foreign keys and deduplicated active incidents.
+			db.prepare("INSERT INTO monitoring_assets (id, organization_id, name, asset_type, ingest_token_prefix, ingest_token_hash, created_by, created_at, updated_at) VALUES ('asset-1', 'o1', 'Agent One', 'ai_agent', 'agm_prefix', 'ingest-hash-1', 'u1', ?, ?)").run(now, now);
+			db.prepare("INSERT INTO monitoring_assets (id, organization_id, name, asset_type, ingest_token_prefix, ingest_token_hash, created_by, created_at, updated_at) VALUES ('asset-2', 'o2', 'Agent Two', 'ai_agent', 'agm_prefix2', 'ingest-hash-2', 'u3', ?, ?)").run(now, now);
+			expect(() => db.prepare("INSERT INTO monitoring_observations (id, organization_id, asset_id, idempotency_key, observed_at, received_at, source, observation_type, summary, outcome, severity, risk_score) VALUES ('obs-cross', 'o2', 'asset-1', 'idem-cross-0001', ?, ?, 'collector', 'security_signal', 'Cross tenant', 'inconclusive', 'low', 0)").run(now, now)).toThrow();
+			expect(() => db.prepare("INSERT INTO monitoring_incidents (id, organization_id, asset_id, dedupe_key, title, description, severity, first_seen_at, last_seen_at, created_at, updated_at) VALUES ('inc-cross', 'o2', 'asset-1', 'AUTH-001', 'Cross tenant', 'Cross tenant', 'high', ?, ?, ?, ?)").run(now, now, now, now)).toThrow();
+			db.prepare("INSERT INTO monitoring_observations (id, organization_id, asset_id, idempotency_key, observed_at, received_at, source, observation_type, summary, outcome, severity, risk_score) VALUES ('obs-1', 'o1', 'asset-1', 'idem-00001', ?, ?, 'collector', 'security_signal', 'Observation', 'inconclusive', 'low', 0)").run(now, now);
+			expect(() => db.prepare("INSERT INTO monitoring_observations (id, organization_id, asset_id, idempotency_key, observed_at, received_at, source, observation_type, summary, outcome, severity, risk_score) VALUES ('obs-2', 'o1', 'asset-1', 'idem-00001', ?, ?, 'collector', 'security_signal', 'Replay', 'inconclusive', 'low', 0)").run(now, now)).toThrow();
+			db.prepare("INSERT INTO monitoring_incidents (id, organization_id, asset_id, dedupe_key, title, description, severity, first_seen_at, last_seen_at, created_at, updated_at) VALUES ('inc-1', 'o1', 'asset-1', 'AUTH-001', 'Auth issue', 'Review auth.', 'high', ?, ?, ?, ?)").run(now, now, now, now);
+			expect(() => db.prepare("INSERT INTO monitoring_incidents (id, organization_id, asset_id, dedupe_key, title, description, severity, first_seen_at, last_seen_at, created_at, updated_at) VALUES ('inc-2', 'o1', 'asset-1', 'AUTH-001', 'Duplicate active', 'Duplicate.', 'high', ?, ?, ?, ?)").run(now, now, now, now)).toThrow();
+			db.prepare("UPDATE monitoring_incidents SET status = 'resolved', resolved_at = ? WHERE id = 'inc-1'").run(now);
+			expect(() => db.prepare("INSERT INTO monitoring_incidents (id, organization_id, asset_id, dedupe_key, title, description, severity, first_seen_at, last_seen_at, created_at, updated_at) VALUES ('inc-2', 'o1', 'asset-1', 'AUTH-001', 'Recurring issue', 'Review auth again.', 'high', ?, ?, ?, ?)").run(now, now, now, now)).not.toThrow();
+			db.prepare("INSERT INTO monitoring_incident_history (id, organization_id, incident_id, actor_user_id, action, note, created_at) VALUES ('mh1', 'o1', 'inc-1', 'u1', 'opened', 'Initial finding', ?)").run(now);
+			expect(() => db.prepare("UPDATE organizations SET monitoring_retention_days = 0 WHERE id = 'o1'").run()).toThrow();
+			expect(() => db.prepare("UPDATE organizations SET monitoring_retention_days = 3651 WHERE id = 'o1'").run()).toThrow();
+			expect(integrity(db)).toBe("ok");
+			expect(foreignKeyViolations(db)).toEqual([]);
 		} finally {
 			db.close();
 		}

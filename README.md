@@ -29,7 +29,7 @@ AgentGuard Global is a Cloudflare Workers platform for read-only AI-agent securi
 
 Required for production: a real D1 database binding (`DB`), Workers AI binding (`AI`), canonical HTTPS `APP_ORIGIN`, `PUBLIC_APP_URL` when used, `EMAIL_FROM`, `EMAIL_API_KEY` for email, and Worker secrets `CREDENTIAL_ENCRYPTION_KEY` (32 bytes, base64/base64url) and `AUDIT_ARCHIVE_HMAC_KEY` (at least 32 characters). Optional: `AI_GATEWAY_URL`, `AI_GATEWAY_TOKEN`, `SECURITY_ALERT_WEBHOOK_URL`, `SECURITY_ALERT_WEBHOOK_TOKEN`, `CHAT_RETENTION_DAYS`, `AUDIT_ARCHIVE_AFTER_DAYS`. Local backup/restore uses `BACKUP_HMAC_KEY` or `--hmac-key-file`.
 
-OIDC SSO, SCIM, API keys, MFA, and SIEM configuration are managed in the application and stored in D1. Secrets are encrypted with `CREDENTIAL_ENCRYPTION_KEY`; plaintext tokens are returned only once at creation or rotation.
+OIDC SSO, SCIM, API keys, MFA, SIEM configuration, and continuous AI agent security monitoring are managed in the application and stored in D1. Secrets are encrypted with `CREDENTIAL_ENCRYPTION_KEY`; plaintext tokens are returned only once at creation or rotation. Monitoring uses per-asset `agm_` ingest credentials (`POST /api/monitoring/ingest`), redacts evidence, runs the read-only assessment engine in memory, and stores no raw configuration.
 
 Production D1 backup, point-in-time restore, live OIDC provider setup, live SIEM receivers, and production restore drills remain operator responsibilities. The local backup scripts do not cover D1. See [PLATFORM_SETUP.md](docs/PLATFORM_SETUP.md), [OPERATIONS.md](docs/OPERATIONS.md), [SECURITY.md](SECURITY.md), and [PRIVACY.md](PRIVACY.md).
 
@@ -39,6 +39,7 @@ Production D1 backup, point-in-time restore, live OIDC provider setup, live SIEM
 - `migrations/0002_governance.sql`: assessment retention, ownership-transfer/deletion support, preserved creator references, and chat tables.
 - `migrations/0003_operations.sql`: chat retention and immutable audit archives.
 - `migrations/0004_enterprise.sql`: ownership guard, user MFA, OIDC SSO tables, API keys, SCIM tokens/identities, security-event outbox, SIEM webhooks, audit archive HMAC column and unique/overlap protections.
+- `migrations/0005_monitoring.sql`: organization-scoped monitoring assets and hashed ingest credentials, sanitized observations, deduplicated incidents, incident history, and monitoring retention.
 
 Do not edit an already-applied migration. Do not apply migrations to a live database without explicit approval.
 

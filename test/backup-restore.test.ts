@@ -1,11 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { backupLocalDatabase, createLocalDatabase, inspectSqliteDatabase, restoreLocalDatabase } from "../scripts/lib/backup.mjs";
 
+// Synthetic test-only key. Never use this value for a real backup.
+const TEST_BACKUP_HMAC_KEY = "test-only-backup-hmac-key-not-for-production-2026";
 const temporaryDirectories: string[] = [];
 
 function tempDirectory() {
@@ -54,18 +56,25 @@ describe("local backup and restore automation", () => {
 		const result = backupLocalDatabase({
 			sourcePath,
 			outputDirectory: join(directory, "backups"),
-			now: new Date("2026-01-02T03:04:05Z")
+			now: new Date("2026-01-02T03:04:05Z"),
+			hmacKey: TEST_BACKUP_HMAC_KEY
 		});
 		expect(existsSync(result.backupPath)).toBe(true);
 		expect(result.backupPath.endsWith("agentguard-local-20260102T030405Z.sqlite")).toBe(true);
 		expect(result.integrity).toBe("ok");
-		expect(result.manifest.format).toBe("agentguard-local-backup-v1");
+		expect(result.manifest.format).toBe("agentguard-local-backup-v2");
+		expect(result.manifest.hmacAlgorithm).toBe("HMAC-SHA256");
+		expect(result.manifest.hmac).toMatch(/^[0-9a-f]{64}$/);
 		expect(result.manifest.integrity).toBe("ok");
-		expect(result.manifest.schemaVersion).toBe(3);
+		expect(result.manifest.foreignKeyViolations).toBe(0);
+		expect(result.manifest.schemaVersion).toBe(6);
 		expect(result.manifest.sha256).toMatch(/^[0-9a-f]{64}$/);
 		expect(result.manifest.rowCounts.users).toBe(1);
 		expect(result.manifest.rowCounts.audit_logs).toBe(1);
 		expect(result.manifest.rowCounts.chat_messages).toBe(1);
+		expect(result.manifest.tables).toEqual(expect.arrayContaining(["api_keys", "user_mfa", "monitoring_assets", "monitoring_observations", "monitoring_incidents", "organization_contracts", "organization_usage_events", "organization_saml_configs", "saml_cache", "scim_groups", "scim_group_members"]));
+		expect(statSync(result.backupPath).mode & 0o777).toBe(0o600);
+		expect(statSync(result.manifestPath).mode & 0o777).toBe(0o600);
 		const manifestFromDisk = JSON.parse(readFileSync(result.manifestPath, "utf8"));
 		expect(manifestFromDisk).toEqual(result.manifest);
 		expect(inspectSqliteDatabase(result.backupPath).integrity).toBe("ok");
@@ -74,11 +83,14 @@ describe("local backup and restore automation", () => {
 		const restored = restoreLocalDatabase({
 			backupPath: result.backupPath,
 			manifestPath: result.manifestPath,
-			targetPath
+			targetPath,
+			hmacKey: TEST_BACKUP_HMAC_KEY
 		});
 		expect(restored.restoredTo).toBe(targetPath);
 		expect(restored.integrity).toBe("ok");
-		expect(restored.schemaVersion).toBe(3);
+		expect(restored.hmacVerified).toBe(true);
+		expect(restored.schemaVersion).toBe(6);
+		expect(statSync(targetPath).mode & 0o777).toBe(0o600);
 		expect(restored.rowCounts).toEqual(result.manifest.rowCounts);
 		const db = new DatabaseSync(targetPath, { readOnly: true });
 		try {
@@ -101,50 +113,62 @@ describe("local backup and restore automation", () => {
 	it("rejects tampered backups, manifests, and integrity failures", () => {
 		const directory = tempDirectory();
 		const sourcePath = createSeededDatabase(directory);
-		const result = backupLocalDatabase({ sourcePath, outputDirectory: join(directory, "backups") });
+		const result = backupLocalDatabase({ sourcePath, outputDirectory: join(directory, "backups"), hmacKey: TEST_BACKUP_HMAC_KEY });
 		const targetPath = join(directory, "restore-target.sqlite");
+		const restore = (overrides: Partial<Parameters<typeof restoreLocalDatabase>[0]> = {}) => restoreLocalDatabase({
+			backupPath: result.backupPath,
+			manifestPath: result.manifestPath,
+			targetPath,
+			hmacKey: TEST_BACKUP_HMAC_KEY,
+			...overrides
+		});
 
 		const tamperedBackup = join(directory, "tampered.sqlite");
 		copyFileSync(result.backupPath, tamperedBackup);
 		const bytes = readFileSync(tamperedBackup);
 		bytes[200] ^= 0xff;
 		writeFileSync(tamperedBackup, bytes);
-		expect(() => restoreLocalDatabase({ backupPath: tamperedBackup, manifestPath: result.manifestPath, targetPath })).toThrow(/checksum/);
+		expect(() => restore({ backupPath: tamperedBackup })).toThrow(/checksum/);
 		expect(existsSync(targetPath)).toBe(false);
 
 		const appendedBackup = join(directory, "appended.sqlite");
 		copyFileSync(result.backupPath, appendedBackup);
 		writeFileSync(appendedBackup, Buffer.concat([readFileSync(appendedBackup), Buffer.from([0])]));
-		expect(() => restoreLocalDatabase({ backupPath: appendedBackup, manifestPath: result.manifestPath, targetPath })).toThrow(/size/);
+		expect(() => restore({ backupPath: appendedBackup })).toThrow(/size/);
 
 		const tamperedManifestPath = join(directory, "tampered.manifest.json");
 		const tamperedManifest = JSON.parse(readFileSync(result.manifestPath, "utf8"));
 		tamperedManifest.sha256 = "0".repeat(64);
 		writeFileSync(tamperedManifestPath, JSON.stringify(tamperedManifest));
-		expect(() => restoreLocalDatabase({ backupPath: result.backupPath, manifestPath: tamperedManifestPath, targetPath })).toThrow(/checksum/);
+		expect(() => restore({ manifestPath: tamperedManifestPath })).toThrow(/HMAC/);
+
+		expect(() => restore({ hmacKey: "wrong-test-hmac-key-that-is-at-least-32-characters" })).toThrow(/HMAC/);
+		expect(() => restore({ hmacKey: undefined })).toThrow(/HMAC key/);
 
 		writeFileSync(targetPath, "existing file");
-		expect(() => restoreLocalDatabase({ backupPath: result.backupPath, manifestPath: result.manifestPath, targetPath })).toThrow(/already exists/);
-		const forced = restoreLocalDatabase({ backupPath: result.backupPath, manifestPath: result.manifestPath, targetPath, force: true });
+		expect(() => restore()).toThrow(/already exists/);
+		const forced = restore({ force: true });
 		expect(forced.integrity).toBe("ok");
+		expect(forced.hmacVerified).toBe(true);
 		expect(inspectSqliteDatabase(targetPath).integrity).toBe("ok");
 
 		const garbagePath = join(directory, "garbage.sqlite");
 		writeFileSync(garbagePath, "not a sqlite database");
-		expect(() => backupLocalDatabase({ sourcePath: garbagePath, outputDirectory: join(directory, "garbage-backups") })).toThrow(/Not a SQLite/);
-		expect(() => backupLocalDatabase({ sourcePath: "https://example.test/remote.sqlite", outputDirectory: join(directory, "remote") })).toThrow(/local SQLite file path/);
+		expect(() => backupLocalDatabase({ sourcePath: garbagePath, outputDirectory: join(directory, "garbage-backups"), hmacKey: TEST_BACKUP_HMAC_KEY })).toThrow(/Not a SQLite/);
+		expect(() => backupLocalDatabase({ sourcePath: "https://example.test/remote.sqlite", outputDirectory: join(directory, "remote"), hmacKey: TEST_BACKUP_HMAC_KEY })).toThrow(/local SQLite file path/);
 	});
 
 	it("runs backup and restore through the command-line scripts", () => {
 		const directory = tempDirectory();
 		const sourcePath = createSeededDatabase(directory);
 		const outputDirectory = join(directory, "cli-backups");
+		const childEnv = { ...process.env, BACKUP_HMAC_KEY: TEST_BACKUP_HMAC_KEY };
 		const backupStdout = execFileSync(process.execPath, [
 			"scripts/backup-local.mjs",
 			"--source", sourcePath,
 			"--output", outputDirectory,
 			"--label", "cli-test"
-		], { cwd: process.cwd(), encoding: "utf8" });
+		], { cwd: process.cwd(), encoding: "utf8", env: childEnv });
 		const backupResult = JSON.parse(backupStdout) as {
 			backupPath: string; manifestPath: string; integrity: string; rowCounts: Record<string, number>;
 		};
@@ -159,7 +183,7 @@ describe("local backup and restore automation", () => {
 			"--backup", backupResult.backupPath,
 			"--manifest", backupResult.manifestPath,
 			"--target", targetPath
-		], { cwd: process.cwd(), encoding: "utf8" });
+		], { cwd: process.cwd(), encoding: "utf8", env: childEnv });
 		const restoreResult = JSON.parse(restoreStdout) as { restoredTo: string; integrity: string; rowCounts: Record<string, number> };
 		expect(restoreResult.restoredTo).toBe(targetPath);
 		expect(restoreResult.integrity).toBe("ok");

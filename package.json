@@ -38,5 +38,8 @@
 		"test": "vitest run",
 		"test:e2e": "vitest run --config vitest.e2e.config.mts",
 		"test:migrations": "vitest run test/migration-upgrade.test.ts"
+	},
+	"dependencies": {
+		"@node-saml/node-saml": "^5.3.0"
 	}
 }

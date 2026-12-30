@@ -7,6 +7,9 @@ export const SESSION_COOKIE = "__Host-agentguard_session";
 export const SESSION_TOKEN = "test-session-token";
 export const CSRF_TOKEN = "test-csrf-token";
 export const DEFAULT_PASSWORD = "known-password-123456";
+// Synthetic values for tests only. Never use these in a real deployment.
+export const TEST_CREDENTIAL_ENCRYPTION_KEY = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNkZWY";
+export const TEST_AUDIT_ARCHIVE_HMAC_KEY = "test-only-audit-archive-hmac-key-not-for-production-2026";
 
 const passwordHashCache = new Map<string, string>();
 
@@ -141,6 +144,10 @@ export function createTestEnv(options: {
 	auditArchiveAfterDays?: string;
 	alertWebhookUrl?: string;
 	alertWebhookToken?: string;
+	credentialEncryptionKey?: string | null;
+	auditArchiveHmacKey?: string | null;
+	aiGatewayUrl?: string;
+	aiGatewayToken?: string;
 	aiRun?: (model: string, input: unknown) => Promise<ReadableStream<Uint8Array>>;
 } = {}): TestEnvironment {
 	const db = new LocalD1();
@@ -163,7 +170,11 @@ export function createTestEnv(options: {
 		CHAT_RETENTION_DAYS: options.chatRetentionDays,
 		AUDIT_ARCHIVE_AFTER_DAYS: options.auditArchiveAfterDays,
 		SECURITY_ALERT_WEBHOOK_URL: options.alertWebhookUrl,
-		SECURITY_ALERT_WEBHOOK_TOKEN: options.alertWebhookToken
+		SECURITY_ALERT_WEBHOOK_TOKEN: options.alertWebhookToken,
+		CREDENTIAL_ENCRYPTION_KEY: options.credentialEncryptionKey === null ? undefined : options.credentialEncryptionKey ?? TEST_CREDENTIAL_ENCRYPTION_KEY,
+		AUDIT_ARCHIVE_HMAC_KEY: options.auditArchiveHmacKey === null ? undefined : options.auditArchiveHmacKey ?? TEST_AUDIT_ARCHIVE_HMAC_KEY,
+		AI_GATEWAY_URL: options.aiGatewayUrl,
+		AI_GATEWAY_TOKEN: options.aiGatewayToken
 	} as unknown as Env;
 	return { env, db, ctx, aiCalls, cleanup: () => db.close() };
 }

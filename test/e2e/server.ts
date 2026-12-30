@@ -13,10 +13,20 @@ export interface CapturedEmail {
 	html: string;
 }
 
+export interface CapturedSiemRequest {
+	url: string;
+	event: string | null;
+	signature: string | null;
+	timestamp: string | null;
+	body: string;
+	setCookie: boolean;
+}
+
 export interface E2eServer {
 	origin: string;
 	test: TestEnvironment;
 	capturedEmails: CapturedEmail[];
+	capturedSiem: CapturedSiemRequest[];
 	close(): Promise<void>;
 }
 
@@ -49,6 +59,7 @@ async function serveAsset(request: Request): Promise<Response> {
 export async function startE2eServer(): Promise<E2eServer> {
 	const test = createTestEnv({ email: true });
 	const capturedEmails: CapturedEmail[] = [];
+	const capturedSiem: CapturedSiemRequest[] = [];
 	const originalFetch = globalThis.fetch;
 	globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 		const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
@@ -56,6 +67,18 @@ export async function startE2eServer(): Promise<E2eServer> {
 			const payload = JSON.parse(String(init?.body ?? "{}")) as CapturedEmail;
 			capturedEmails.push(payload);
 			return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
+		}
+		if (url === "https://siem.example.test/events") {
+			const headers = new Headers(init?.headers);
+			capturedSiem.push({
+				url,
+				event: headers.get("x-agentguard-event"),
+				signature: headers.get("x-agentguard-signature"),
+				timestamp: headers.get("x-agentguard-timestamp"),
+				body: String(init?.body ?? ""),
+				setCookie: Boolean(headers.get("cookie"))
+			});
+			return new Response(null, { status: 204 });
 		}
 		return originalFetch(input, init);
 	}) as typeof fetch;
@@ -130,6 +153,7 @@ export async function startE2eServer(): Promise<E2eServer> {
 		origin,
 		test,
 		capturedEmails,
+		capturedSiem,
 		async close() {
 			globalThis.fetch = originalFetch;
 			server.closeAllConnections?.();

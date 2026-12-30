@@ -122,14 +122,14 @@ async function loadOrganizationData() {
 	byId("audit-refresh").hidden = !canManage;
 	byId("audit-export-button").hidden = !canManage;
 	byId("audit-section").hidden = !canManage;
-	for (const id of ["enterprise-section", "api-keys-section", "sso-section", "scim-section", "siem-section"]) byId(id).hidden = !canManage;
+	for (const id of ["enterprise-section", "api-keys-section", "sso-section", "saml-section", "contract-section", "scim-section", "siem-section"]) byId(id).hidden = !canManage;
 	byId("assessment-section").hidden = state.role === "viewer";
 	byId("chat-section").hidden = state.role === "viewer";
 	byId("transfer-form").hidden = !isOwner;
 	byId("organization-delete-form").hidden = !isOwner;
 	byId("audit-list").replaceChildren();
-	const loads = [loadHistory(), loadOrganizationSettings()];
-	if (canManage) loads.push(loadMembers(), loadInvitations(), loadAudit(), loadAuditArchives(), loadEnterpriseStatus(), loadApiKeys(), loadSso(), loadScimTokens(), loadSiem(), loadOutbox());
+	const loads = [loadHistory(), loadOrganizationSettings(), loadMonitoring()];
+	if (canManage) loads.push(loadMembers(), loadInvitations(), loadAudit(), loadAuditArchives(), loadEnterpriseStatus(), loadContract(), loadApiKeys(), loadSso(), loadSaml(), loadScimTokens(), loadSiem(), loadOutbox());
 	if (state.role !== "viewer") loads.push(loadChatHistory());
 	await Promise.allSettled(loads);
 }
@@ -693,12 +693,13 @@ async function loadEnterpriseStatus() {
 			["Credential encryption key", status.encryptionConfigured ? "configured" : "not configured"],
 			["Audit archive signing", status.archiveSigningConfigured ? "configured" : "not configured"],
 			["AI provider", `${status.ai.provider}${status.ai.gatewayConfigured ? " (AI Gateway configured)" : " (Workers AI)"}`],
-			["SSO", status.sso.configured ? `${status.sso.enabled ? "enabled" : "disabled"} (${status.sso.providerName || "provider"})` : "not configured"],
+			["SSO (OIDC)", status.sso.configured ? `${status.sso.enabled ? "enabled" : "disabled"} (${status.sso.providerName || "provider"})` : "not configured"],
 			["SCIM", `${status.scim.activeTokens} active token(s)`],
 			["API keys", `${status.apiKeys.active} active key(s)`],
 			["SIEM", status.siem.configured ? `${status.siem.enabled ? "enabled" : "disabled"} · last status: ${status.siem.lastStatus || "none"}` : "not configured"],
 			["Outbox", `${status.outbox.pending} pending · ${status.outbox.deadLetter} dead-letter · ${status.outbox.delivered} delivered · ${status.outbox.skipped} skipped`],
-			["Retention", `assessments ${status.retention.assessmentDays} days · chat ${status.retention.chatDays} days`],
+			["Monitoring", `${status.monitoring?.assets ?? 0} asset(s) · ${status.monitoring?.activeIncidents ?? 0} active incident(s)`],
+			["Retention", `assessments ${status.retention.assessmentDays} days · chat ${status.retention.chatDays} days · monitoring ${status.retention.monitoringDays ?? 90} days`],
 			["Scheduled maintenance", status.scheduledMaintenance ? "enabled (every 15 minutes)" : "disabled"]
 		];
 		for (const [label, value] of items) {
@@ -708,7 +709,7 @@ async function loadEnterpriseStatus() {
 		}
 		const governanceTarget = byId("governance-status");
 		const counts = governance.counts;
-		governanceTarget.replaceChildren(node("p", "muted", `Data inventory: ${counts.members} members · ${counts.pendingInvitations} pending invitations · ${counts.assessments} assessments · ${counts.chatConversations} chat conversations · ${counts.auditLogs} audit events · ${counts.auditArchives} audit archives`));
+		governanceTarget.replaceChildren(node("p", "muted", `Data inventory: ${counts.members} members · ${counts.pendingInvitations} pending invitations · ${counts.assessments} assessments · ${counts.chatConversations} chat conversations · ${counts.auditLogs} audit events · ${counts.auditArchives} audit archives · ${counts.monitoringAssets ?? 0} monitored assets · ${counts.monitoringObservations ?? 0} monitoring observations · ${counts.scimGroups ?? 0} SCIM groups`));
 	} catch (error) {
 		setNotice("enterprise-message", error.message, "error");
 	}
@@ -784,6 +785,64 @@ async function loadSso() {
 		byId("sso-status").textContent = `SSO ${config.enabled ? "enabled" : "disabled"} · auto-provision ${config.autoProvision ? "on" : "off"} · callback ${location.origin}${result.callbackPath}`;
 	} catch (error) {
 		setNotice("sso-message", error.message, "error");
+	}
+}
+
+async function loadSaml() {
+	if (!state.organizationId) return;
+	const form = byId("saml-form");
+	try {
+		const result = await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/saml`);
+		byId("saml-disable-button").hidden = !result.configured;
+		form.elements.idpCertificate.required = !result.configured;
+		if (!result.configured) {
+			byId("saml-status").textContent = `Assertion Consumer Service (ACS) URL: ${location.origin}${result.callbackPath}`;
+			return;
+		}
+		const config = result.config;
+		form.elements.providerName.value = config.providerName || "";
+		form.elements.idpEntityId.value = config.idpEntityId || "";
+		form.elements.ssoUrl.value = config.ssoUrl || "";
+		form.elements.idpCertificate.value = "";
+		form.elements.idpCertificate.placeholder = `Current certificate SHA-256 fingerprint: ${config.certificateFingerprint}`;
+		form.elements.defaultRole.value = config.defaultRole || "viewer";
+		form.elements.autoProvision.checked = Boolean(config.autoProvision);
+		form.elements.enabled.checked = Boolean(config.enabled);
+		byId("saml-status").textContent = `SAML ${config.enabled ? "enabled" : "disabled"} · auto-provision ${config.autoProvision ? "on" : "off"} · ACS ${location.origin}${result.callbackPath}${result.metadataPath ? ` · metadata ${location.origin}${result.metadataPath}` : ""}`;
+	} catch (error) {
+		setNotice("saml-message", error.message, "error");
+	}
+}
+
+async function loadContract() {
+	if (!state.organizationId) return;
+	const form = byId("contract-form");
+	const canConfigure = state.role === "owner";
+	form.hidden = !canConfigure;
+	byId("contract-remove-button").hidden = !canConfigure;
+	try {
+		const result = await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/contract`);
+		const statusTarget = byId("contract-status");
+		const usage = result.usage;
+		const describe = metric => `${metric.used}${metric.limit === null ? " / unlimited" : ` / ${metric.limit}`}`;
+		if (!result.configured) {
+			statusTarget.textContent = `No enterprise contract configured. Unlimited compatibility mode. Seats ${usage.metrics.seats.used} · assets ${usage.metrics.assets.used} · monthly assessments ${usage.metrics.assessments.used} · monthly monitoring observations ${usage.metrics.monitoringObservations.used}. ${result.payment.note}`;
+			return;
+		}
+		const contract = result.contract;
+		form.elements.contractReference.value = contract.contractReference || "";
+		form.elements.planCode.value = contract.planCode;
+		form.elements.status.value = contract.status;
+		form.elements.seatLimit.value = contract.limits.seats;
+		form.elements.assetLimit.value = contract.limits.assets;
+		form.elements.assessmentMonthlyLimit.value = contract.limits.assessmentsMonthly;
+		form.elements.observationMonthlyLimit.value = contract.limits.monitoringObservationsMonthly;
+		form.elements.billingContactEmail.value = contract.billingContactEmail || "";
+		form.elements.billingNotes.value = contract.billingNotes || "";
+		byId("contract-remove-button").disabled = false;
+		statusTarget.textContent = `${contract.planName} (${contract.planCode}) · ${contract.status} · ref ${contract.contractReference} · seats ${describe(usage.metrics.seats)} · assets ${describe(usage.metrics.assets)} · monthly assessments ${describe(usage.metrics.assessments)} · monthly monitoring observations ${describe(usage.metrics.monitoringObservations)}. ${result.payment.note}`;
+	} catch (error) {
+		setNotice("contract-message", error.message, "error");
 	}
 }
 
@@ -889,6 +948,181 @@ async function loadOutbox() {
 	}
 }
 
+function assetStatusClass(status) {
+	return ["critical", "warning", "healthy"].includes(status) ? `status-pill status-${status}` : "status-pill status-unknown";
+}
+
+async function showMonitoringIncident(incidentId) {
+	const target = byId("monitoring-incident-detail");
+	try {
+		const result = await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/monitoring/incidents/${encodeURIComponent(incidentId)}`);
+		target.replaceChildren();
+		const incumbent = result.incident;
+		target.append(node("h3", "", `Incident detail: ${incumbent.title}`), node("p", "muted", `${incumbent.asset_name || incumbent.asset_id} · ${incumbent.severity} · ${incumbent.status}`));
+		if (!result.history.length) target.append(node("p", "muted", "No incident history yet."));
+		for (const entry of result.history) {
+			const card = node("article", "item");
+			card.append(
+				node("h3", "", `${entry.action} · ${new Date(entry.created_at * 1000).toLocaleString()}`),
+				node("p", "muted", entry.note || "No note.")
+			);
+			target.append(card);
+		}
+	} catch (error) {
+		target.replaceChildren(node("p", "notice error", error.message));
+	}
+}
+
+async function loadMonitoring() {
+	if (!state.organizationId) return;
+	const canManage = state.role === "owner" || state.role === "admin";
+	byId("monitoring-config-form").hidden = !canManage;
+	byId("monitoring-asset-form").hidden = !canManage;
+	const assetTarget = byId("monitoring-asset-list");
+	const incidentTarget = byId("monitoring-incident-list");
+	const historyTarget = byId("monitoring-incident-history");
+	const observationTarget = byId("monitoring-history");
+	try {
+		const [status, incidentsData] = await Promise.all([
+			api(`/api/orgs/${encodeURIComponent(state.organizationId)}/monitoring/status`),
+			api(`/api/orgs/${encodeURIComponent(state.organizationId)}/monitoring/incidents`)
+		]);
+		byId("monitoring-config-form").elements.monitoringRetentionDays.value = status.retentionDays;
+		byId("monitoring-status").textContent = `Assets ${status.counts.assets} · active incidents ${status.counts.activeIncidents} (${status.counts.openIncidents} open, ${status.counts.acknowledgedIncidents} acknowledged) · security status: ${status.counts.criticalAssets} critical, ${status.counts.warningAssets} warning, ${status.counts.healthyAssets} healthy, ${status.counts.unknownAssets} unknown · retention ${status.retentionDays} days`;
+
+		assetTarget.replaceChildren();
+		if (!status.assets.length) assetTarget.append(node("p", "muted", "No monitored assets yet."));
+		for (const asset of status.assets) {
+			const card = node("article", "item");
+			const title = node("h3", "", asset.name);
+			title.append(" ", node("span", assetStatusClass(asset.security_status), asset.security_status));
+			card.append(title);
+			const facts = node("div", "monitoring-facts");
+			facts.append(
+				node("span", "", `${asset.asset_type.replaceAll("_", " ")} · ${asset.environment} · ${asset.criticality} criticality · ${asset.state}`),
+				node("span", "", `Last seen: ${asset.last_seen_at ? new Date(asset.last_seen_at * 1000).toLocaleString() : "never"}`),
+				node("span", "", `Risk severity: ${asset.last_risk_severity || "none"}${asset.last_risk_score !== null ? ` · score ${asset.last_risk_score}` : ""}`),
+				node("span", "", `Ingest token prefix: agm_${asset.ingest_token_prefix}`)
+			);
+			card.append(facts);
+			if (asset.description) card.append(node("p", "muted", asset.description));
+			if (canManage) {
+				const actions = node("div", "monitoring-actions");
+				const rotate = node("button", "secondary", "Rotate ingest token");
+				rotate.type = "button";
+				rotate.addEventListener("click", async () => {
+					if (!window.confirm("Rotate this monitoring ingest token? The old token stops working immediately.")) return;
+					try {
+						const result = await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/monitoring/assets/${encodeURIComponent(asset.id)}/rotate-token`, "POST", {});
+						showOneTimeSecret("monitoring-asset-created", "Monitoring ingest token (POST /api/monitoring/ingest)", result.ingestToken);
+						setNotice("monitoring-message", "Ingest token rotated. Copy the new token now.", "success");
+						await loadMonitoring();
+					} catch (error) { setNotice("monitoring-message", error.message, "error"); }
+				});
+				const toggle = node("button", "secondary", asset.state === "active" ? "Pause asset" : "Resume asset");
+				toggle.type = "button";
+				toggle.addEventListener("click", async () => {
+					try {
+						await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/monitoring/assets/${encodeURIComponent(asset.id)}`, "PATCH", { state: asset.state === "active" ? "paused" : "active" });
+						setNotice("monitoring-message", asset.state === "active" ? "Asset paused. Ingest is rejected while paused." : "Asset resumed.", "success");
+						await loadMonitoring();
+					} catch (error) { setNotice("monitoring-message", error.message, "error"); }
+				});
+				const remove = node("button", "danger", "Delete asset");
+				remove.type = "button";
+				remove.addEventListener("click", async () => {
+					if (!window.confirm("Delete this monitored asset, its observations, and its incidents?")) return;
+					try {
+						await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/monitoring/assets/${encodeURIComponent(asset.id)}`, "DELETE", { confirm: true });
+						setNotice("monitoring-message", "Monitoring asset deleted.", "success");
+						await loadMonitoring();
+						await loadEnterpriseStatus();
+					} catch (error) { setNotice("monitoring-message", error.message, "error"); }
+				});
+				actions.append(rotate, toggle, remove);
+				card.append(actions);
+			}
+			assetTarget.append(card);
+		}
+
+		const renderIncident = (incident, target) => {
+			const card = node("article", "item");
+			const title = node("h3", "", incident.title);
+			title.append(" ", node("span", assetStatusClass(incident.severity === "high" ? "critical" : "warning"), `${incident.severity} · ${incident.status}`));
+			card.append(title);
+			const facts = node("div", "monitoring-facts");
+			facts.append(
+				node("span", "", `Asset: ${incident.asset_name || incident.asset_id}`),
+				node("span", "", `First seen: ${new Date(incident.first_seen_at * 1000).toLocaleString()}`),
+				node("span", "", `Last seen: ${new Date(incident.last_seen_at * 1000).toLocaleString()}`),
+				node("span", "", `Observations: ${incident.observation_count}`),
+				node("span", "", `Rule: ${incident.dedupe_key}`)
+			);
+			card.append(facts, node("p", "muted", incident.description));
+			const actions = node("div", "monitoring-actions");
+			const detail = node("button", "secondary", "View history");
+			detail.type = "button";
+			detail.addEventListener("click", () => showMonitoringIncident(incident.id));
+			actions.append(detail);
+			if (canManage && incident.status === "open") {
+				const acknowledge = node("button", "secondary", "Acknowledge");
+				acknowledge.type = "button";
+				acknowledge.addEventListener("click", async () => {
+					try {
+						await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/monitoring/incidents/${encodeURIComponent(incident.id)}/acknowledge`, "POST", {});
+						setNotice("monitoring-message", "Incident acknowledged.", "success");
+						await loadMonitoring();
+						await showMonitoringIncident(incident.id);
+					} catch (error) { setNotice("monitoring-message", error.message, "error"); }
+				});
+				actions.append(acknowledge);
+			}
+			if (canManage && incident.status !== "resolved") {
+				const resolve = node("button", "danger", "Resolve");
+				resolve.type = "button";
+				resolve.addEventListener("click", async () => {
+					if (!window.confirm("Resolve this monitoring incident?")) return;
+					try {
+						await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/monitoring/incidents/${encodeURIComponent(incident.id)}/resolve`, "POST", { confirm: true });
+						setNotice("monitoring-message", "Incident resolved.", "success");
+						await loadMonitoring();
+						await showMonitoringIncident(incident.id);
+					} catch (error) { setNotice("monitoring-message", error.message, "error"); }
+				});
+				actions.append(resolve);
+			}
+			card.append(actions);
+			target.append(card);
+		};
+
+		const active = incidentsData.incidents.filter(incident => incident.status !== "resolved");
+		const resolved = incidentsData.incidents.filter(incident => incident.status === "resolved");
+		incidentTarget.replaceChildren();
+		if (!active.length) incidentTarget.append(node("p", "muted", "No active incidents."));
+		for (const incident of active) renderIncident(incident, incidentTarget);
+		historyTarget.replaceChildren();
+		if (!resolved.length) historyTarget.append(node("p", "muted", "No resolved incidents yet."));
+		for (const incident of resolved) renderIncident(incident, historyTarget);
+
+		observationTarget.replaceChildren();
+		if (!status.history.length) observationTarget.append(node("p", "muted", "No observations received yet."));
+		for (const observation of status.history) {
+			const card = node("article", "item");
+			const title = node("h3", "", `${observation.outcome.replaceAll("_", " ")} · ${observation.severity}`);
+			if (observation.risk_changed) title.append(" ", node("span", "status-pill status-warning", "risk changed"));
+			card.append(
+				title,
+				node("p", "muted", `${new Date(observation.observed_at * 1000).toLocaleString()} · ${observation.observation_type} · risk score ${observation.risk_score} · ${observation.finding_count} finding(s) · source ${observation.source}`),
+				node("p", "", observation.summary)
+			);
+			observationTarget.append(card);
+		}
+	} catch (error) {
+		byId("monitoring-status").textContent = error.message;
+		assetTarget.replaceChildren(node("p", "notice error", error.message));
+	}
+}
+
 async function bootstrap() {
 	byId("auth-mode").addEventListener("click", () => setAuthMode(state.mode === "login" ? "register" : "login"));
 	byId("forgot-link").addEventListener("click", () => showCard("forgot-card"));
@@ -970,6 +1204,14 @@ async function bootstrap() {
 			return;
 		}
 		location.href = `/api/auth/sso/start?organizationId=${encodeURIComponent(organizationId)}`;
+	});
+	byId("saml-login-button").addEventListener("click", () => {
+		const organizationId = byId("sso-org-id").value.trim();
+		if (!organizationId) {
+			setNotice("auth-message", "Enter an organization ID to start SAML sign-in.", "error");
+			return;
+		}
+		location.href = `/api/auth/saml/start?organizationId=${encodeURIComponent(organizationId)}`;
 	});
 	byId("step-up-form").addEventListener("submit", async event => {
 		event.preventDefault();
@@ -1121,6 +1363,63 @@ async function bootstrap() {
 			await loadEnterpriseStatus();
 		} catch (error) { setNotice("sso-message", error.message, "error"); }
 	});
+	byId("saml-form").addEventListener("submit", async event => {
+		event.preventDefault();
+		const form = event.currentTarget;
+		const values = new FormData(form);
+		try {
+			await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/saml`, "PUT", {
+				providerName: values.get("providerName"),
+				idpEntityId: values.get("idpEntityId"),
+				ssoUrl: values.get("ssoUrl"),
+				idpCertificate: values.get("idpCertificate"),
+				defaultRole: values.get("defaultRole"),
+				autoProvision: values.get("autoProvision") === "on",
+				enabled: values.get("enabled") === "on"
+			});
+			form.elements.idpCertificate.value = "";
+			setNotice("saml-message", "SAML settings saved.", "success");
+			await loadSaml();
+			await loadEnterpriseStatus();
+		} catch (error) { setNotice("saml-message", error.message, "error"); }
+	});
+	byId("saml-disable-button").addEventListener("click", async () => {
+		if (!window.confirm("Disable SAML SSO for this organization?")) return;
+		try {
+			await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/saml`, "DELETE", { confirm: true });
+			setNotice("saml-message", "SAML SSO disabled.", "success");
+			await loadSaml();
+			await loadEnterpriseStatus();
+		} catch (error) { setNotice("saml-message", error.message, "error"); }
+	});
+	byId("contract-form").addEventListener("submit", async event => {
+		event.preventDefault();
+		const form = event.currentTarget;
+		const values = new FormData(form);
+		try {
+			await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/contract`, "PUT", {
+				contractReference: values.get("contractReference"),
+				planCode: values.get("planCode"),
+				status: values.get("status"),
+				seatLimit: Number(values.get("seatLimit")),
+				assetLimit: Number(values.get("assetLimit")),
+				assessmentMonthlyLimit: Number(values.get("assessmentMonthlyLimit")),
+				observationMonthlyLimit: Number(values.get("observationMonthlyLimit")),
+				billingContactEmail: values.get("billingContactEmail"),
+				billingNotes: values.get("billingNotes")
+			});
+			setNotice("contract-message", "Enterprise contract saved.", "success");
+			await loadContract();
+		} catch (error) { setNotice("contract-message", error.message, "error"); }
+	});
+	byId("contract-remove-button").addEventListener("click", async () => {
+		if (!window.confirm("Remove this enterprise contract? Organization usage will return to unlimited compatibility mode.")) return;
+		try {
+			await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/contract`, "DELETE", { confirm: true });
+			setNotice("contract-message", "Enterprise contract removed.", "success");
+			await loadContract();
+		} catch (error) { setNotice("contract-message", error.message, "error"); }
+	});
 	byId("scim-token-form").addEventListener("submit", async event => {
 		event.preventDefault();
 		const form = event.currentTarget;
@@ -1168,6 +1467,41 @@ async function bootstrap() {
 			await loadSiem();
 			await loadEnterpriseStatus();
 		} catch (error) { setNotice("siem-message", error.message, "error"); }
+	});
+	byId("monitoring-refresh").addEventListener("click", () => loadMonitoring());
+	byId("monitoring-config-form").addEventListener("submit", async event => {
+		event.preventDefault();
+		const values = new FormData(event.currentTarget);
+		const monitoringRetentionDays = Number(values.get("monitoringRetentionDays"));
+		if (!Number.isInteger(monitoringRetentionDays) || monitoringRetentionDays < 1 || monitoringRetentionDays > 3650) {
+			setNotice("monitoring-message", "Enter monitoring retention days from 1 to 3650.", "error");
+			return;
+		}
+		try {
+			await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/monitoring/config`, "PATCH", { monitoringRetentionDays });
+			setNotice("monitoring-message", "Monitoring retention saved.", "success");
+			await loadMonitoring();
+			await loadEnterpriseStatus();
+		} catch (error) { setNotice("monitoring-message", error.message, "error"); }
+	});
+	byId("monitoring-asset-form").addEventListener("submit", async event => {
+		event.preventDefault();
+		const form = event.currentTarget;
+		const values = new FormData(form);
+		try {
+			const result = await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/monitoring/assets`, "POST", {
+				name: values.get("name"),
+				assetType: values.get("assetType"),
+				environment: values.get("environment"),
+				criticality: values.get("criticality"),
+				description: values.get("description") || ""
+			});
+			form.reset();
+			showOneTimeSecret("monitoring-asset-created", "Monitoring ingest token (POST /api/monitoring/ingest)", result.ingestToken);
+			setNotice("monitoring-message", "Monitored asset registered. Copy the ingest token now.", "success");
+			await loadMonitoring();
+			await loadEnterpriseStatus();
+		} catch (error) { setNotice("monitoring-message", error.message, "error"); }
 	});
 	byId("outbox-refresh").addEventListener("click", () => loadOutbox());
 	byId("outbox-process-button").addEventListener("click", async () => {

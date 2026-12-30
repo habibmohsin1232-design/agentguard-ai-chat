@@ -50,7 +50,10 @@ function validEnv() {
 		PUBLIC_APP_URL: "https://staging.agentguard.test",
 		EMAIL_FROM: "security@agentguard.test",
 		EMAIL_API_KEY: "re_live_secret_value_12345",
-		SECURITY_ALERT_WEBHOOK_URL: "https://alerts.agentguard.test/hook"
+		SECURITY_ALERT_WEBHOOK_URL: "https://alerts.agentguard.test/hook",
+		// Synthetic test-only keys. These are not real credentials.
+		CREDENTIAL_ENCRYPTION_KEY: "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNkZWY",
+		AUDIT_ARCHIVE_HMAC_KEY: "test-only-audit-archive-hmac-key-not-for-production-2026"
 	};
 }
 
@@ -103,14 +106,19 @@ describe("staging readiness configuration checks", () => {
 		expect(checks.migrations.details.files).toEqual([
 			"0001_platform.sql",
 			"0002_governance.sql",
-			"0003_operations.sql"
+			"0003_operations.sql",
+			"0004_enterprise.sql",
+			"0005_monitoring.sql",
+			"0006_enterprise_identity_contracts.sql"
 		]);
 		const serialized = JSON.stringify(report);
 		for (const secret of [
 			"re_live_secret_value_12345",
 			"https://alerts.agentguard.test/hook",
 			"security@agentguard.test",
-			"staging.agentguard.test"
+			"staging.agentguard.test",
+			"QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNkZWY",
+			"test-only-audit-archive-hmac-key-not-for-production-2026"
 		]) {
 			expect(serialized).not.toContain(secret);
 		}
@@ -166,10 +174,12 @@ describe("staging readiness configuration checks", () => {
 		}
 		const pendingCheck = checkMigrationFiles({ migrationsDirectory: join(process.cwd(), "migrations"), config: {}, localDbPath });
 		expect(pendingCheck.blockers).toContain("LOCAL_MIGRATIONS_PENDING");
-		expect(pendingCheck.details.local_missing).toEqual(["0003_operations.sql"]);
+		expect(pendingCheck.details.local_missing).toEqual(["0003_operations.sql", "0004_enterprise.sql", "0005_monitoring.sql", "0006_enterprise_identity_contracts.sql"]);
 		const appliedDb = new DatabaseSync(localDbPath);
 		try {
-			appliedDb.prepare("INSERT INTO d1_migrations (name) VALUES (?)").run("0003_operations.sql");
+			for (const name of ["0003_operations.sql", "0004_enterprise.sql", "0005_monitoring.sql", "0006_enterprise_identity_contracts.sql"]) {
+				appliedDb.prepare("INSERT INTO d1_migrations (name) VALUES (?)").run(name);
+			}
 		} finally {
 			appliedDb.close();
 		}
@@ -188,7 +198,9 @@ describe("staging readiness configuration checks", () => {
 			"PUBLIC_APP_URL=\"https://staging.agentguard.test\"",
 			"EMAIL_FROM=\"security@agentguard.test\"",
 			"EMAIL_API_KEY=\"re_live_secret_value_12345\"",
-			"SECURITY_ALERT_WEBHOOK_URL=\"https://alerts.agentguard.test/hook\""
+			"SECURITY_ALERT_WEBHOOK_URL=\"https://alerts.agentguard.test/hook\"",
+			"CREDENTIAL_ENCRYPTION_KEY=\"QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNkZWY\"",
+			"AUDIT_ARCHIVE_HMAC_KEY=\"test-only-audit-archive-hmac-key-not-for-production-2026\""
 		].join("\n"));
 
 		const passing = spawnSync(process.execPath, [
@@ -203,6 +215,8 @@ describe("staging readiness configuration checks", () => {
 		expect(passingReport.blockers).toEqual([]);
 		expect(passing.stdout).not.toContain("re_live_secret_value_12345");
 		expect(passing.stdout).not.toContain("security@agentguard.test");
+		expect(passing.stdout).not.toContain("QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNkZWY");
+		expect(passing.stdout).not.toContain("test-only-audit-archive-hmac-key-not-for-production-2026");
 
 		const failing = spawnSync(process.execPath, [
 			"scripts/staging-readiness.mjs",

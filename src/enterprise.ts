@@ -431,6 +431,11 @@ export async function securityStatus(env: Env, orgId: string, session: SessionCo
 	const sso = await loadSsoRow(env, orgId);
 	const siem = await loadSiemRow(env, orgId);
 	const gateway = configuredAiGateway(env);
+	const monitoring = await env.DB.prepare(
+		"SELECT (SELECT COUNT(*) FROM monitoring_assets WHERE organization_id = ?) AS assets, " +
+		"(SELECT COUNT(*) FROM monitoring_incidents WHERE organization_id = ? AND status IN ('open', 'acknowledged')) AS active_incidents, " +
+		"(SELECT COUNT(*) FROM monitoring_observations WHERE organization_id = ?) AS observations"
+	).bind(orgId, orgId, orgId).first<{ assets: number; active_incidents: number; observations: number }>();
 	return json({
 		mfa: { userEnabled: mfa?.enabled === 1, stepUpValid: stepUpFresh(session) },
 		encryptionConfigured: validEncryptionKey(env.CREDENTIAL_ENCRYPTION_KEY),
@@ -451,9 +456,16 @@ export async function securityStatus(env: Env, orgId: string, session: SessionCo
 			skipped: counts.skipped ?? 0,
 			deadLetter: counts.dead_letter ?? 0
 		},
+		monitoring: {
+			assets: monitoring?.assets ?? 0,
+			activeIncidents: monitoring?.active_incidents ?? 0,
+			observations: monitoring?.observations ?? 0,
+			retentionDays: summary.organization.effective_monitoring_retention_days
+		},
 		retention: {
 			assessmentDays: summary.organization.assessment_retention_days,
-			chatDays: summary.organization.effective_chat_retention_days
+			chatDays: summary.organization.effective_chat_retention_days,
+			monitoringDays: summary.organization.effective_monitoring_retention_days
 		},
 		scheduledMaintenance: true
 	});
