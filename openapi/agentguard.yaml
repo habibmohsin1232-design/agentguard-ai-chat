@@ -1,0 +1,2163 @@
+openapi: 3.1.2
+info:
+  title: AgentGuard Global API
+  version: 1.0.0
+  description: >
+    Defensive read-only API for AgentGuard Global. State-changing requests using
+    cookie sessions require an exact same-origin Origin header and a matching
+    X-CSRF-Token header. SCIM endpoints use organization-scoped bearer tokens.
+    API key endpoints use Bearer agk_ tokens with allowlisted scopes.
+servers:
+  - url: https://app.example.test
+    description: Example HTTPS deployment
+security:
+  - cookieSession: []
+paths:
+  /api/health:
+    get:
+      summary: Health check
+      responses:
+        "200":
+          description: Database check passed
+        "503":
+          description: Database unavailable
+  /api/register:
+    post:
+      summary: Register an account
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RegisterRequest"
+      responses:
+        "202":
+          description: Registration accepted
+        "400":
+          description: Invalid request
+        "429":
+          description: Rate limited
+        "503":
+          description: Service unavailable
+  /api/login:
+    post:
+      summary: Log in
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginRequest"
+      responses:
+        "200":
+          description: Logged in or MFA required
+        "401":
+          description: Invalid credentials
+        "429":
+          description: Rate limited
+  /api/login/mfa:
+    post:
+      summary: Complete MFA login
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MfaLoginRequest"
+      responses:
+        "200":
+          description: Logged in
+        "401":
+          description: Invalid MFA code
+  /api/auth/sso/start:
+    get:
+      summary: Start OIDC SSO
+      parameters:
+        - in: query
+          name: organizationId
+          required: true
+          schema:
+            type: string
+      responses:
+        "302":
+          description: Redirect to identity provider
+        "400":
+          description: Invalid request
+  /api/auth/sso/callback:
+    get:
+      summary: OIDC SSO callback
+      responses:
+        "302":
+          description: Redirect after login
+        "400":
+          description: Invalid callback
+  /api/auth/saml/start:
+    get:
+      summary: Start SAML SSO
+      parameters:
+        - in: query
+          name: organizationId
+          required: true
+          schema:
+            type: string
+      responses:
+        "302":
+          description: Redirect to identity provider
+  /api/auth/saml/callback:
+    post:
+      summary: SAML SSO callback
+      responses:
+        "302":
+          description: Redirect after login
+        "400":
+          description: Invalid callback
+  /api/auth/saml/metadata/{orgId}:
+    get:
+      summary: SAML metadata
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: SAML metadata XML
+        "404":
+          description: Not found
+  /api/logout:
+    post:
+      summary: Log out
+      responses:
+        "200":
+          description: Logged out
+  /api/forgot-password:
+    post:
+      summary: Request password reset
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EmailRequest"
+      responses:
+        "200":
+          description: Generic reset response
+  /api/reset-password:
+    post:
+      summary: Reset password
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResetPasswordRequest"
+      responses:
+        "200":
+          description: Password reset
+        "400":
+          description: Invalid token or password
+  /api/invitations/accept:
+    post:
+      summary: Accept invitation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InvitationAcceptRequest"
+      responses:
+        "200":
+          description: Invitation accepted
+        "400":
+          description: Invalid invitation
+  /api/session:
+    get:
+      summary: Current session
+      responses:
+        "200":
+          description: Session details
+        "401":
+          description: Authentication required
+  /api/monitoring/ingest:
+    post:
+      summary: Ingest monitoring observation
+      security:
+        - bearerApiKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MonitoringIngestRequest"
+      responses:
+        "200":
+          description: Observation accepted
+        "401":
+          description: Invalid ingest credential
+        "429":
+          description: Rate limited
+  /api/billing/stripe/webhook:
+    post:
+      summary: Stripe billing webhook
+      responses:
+        "200":
+          description: Webhook processed
+        "400":
+          description: Invalid signature
+        "503":
+          description: Retry requested
+  /api/account/mfa:
+    get:
+      summary: MFA status
+      responses:
+        "200":
+          description: MFA status
+        "401":
+          description: Authentication required
+  /api/account/mfa/setup:
+    post:
+      summary: Start MFA setup
+      responses:
+        "200":
+          description: MFA setup started
+        "401":
+          description: Authentication required
+        "403":
+          description: Step-up required
+  /api/account/mfa/confirm:
+    post:
+      summary: Confirm MFA setup
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MfaConfirmRequest"
+      responses:
+        "200":
+          description: MFA enabled
+        "400":
+          description: Invalid code
+  /api/account/mfa/disable:
+    post:
+      summary: Disable MFA
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PasswordConfirmRequest"
+      responses:
+        "200":
+          description: MFA disabled
+  /api/account/mfa/recovery-codes:
+    post:
+      summary: Regenerate recovery codes
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PasswordConfirmRequest"
+      responses:
+        "200":
+          description: Recovery codes regenerated
+  /api/account/step-up:
+    post:
+      summary: Step-up authentication
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StepUpRequest"
+      responses:
+        "200":
+          description: Step-up completed
+        "401":
+          description: Invalid password
+  /api/account/sessions:
+    get:
+      summary: List account sessions
+      responses:
+        "200":
+          description: Session list
+    delete:
+      summary: Revoke other sessions
+      responses:
+        "200":
+          description: Sessions revoked
+        "403":
+          description: Step-up required
+  /api/account/sessions/{sessionId}:
+    delete:
+      summary: Revoke one session
+      parameters:
+        - in: path
+          name: sessionId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Session revoked
+  /api/account/password:
+    post:
+      summary: Change password
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PasswordChangeRequest"
+      responses:
+        "200":
+          description: Password changed
+        "400":
+          description: Invalid password
+  /api/account/export:
+    get:
+      summary: Export account data
+      responses:
+        "200":
+          description: Account export
+  /api/account:
+    delete:
+      summary: Delete account
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AccountDeleteRequest"
+      responses:
+        "200":
+          description: Account deleted
+        "409":
+          description: Still owns an organization
+  /api/orgs:
+    get:
+      summary: List organizations
+      responses:
+        "200":
+          description: Organization list
+    post:
+      summary: Create organization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OrganizationCreateRequest"
+      responses:
+        "201":
+          description: Organization created
+  /api/orgs/{orgId}:
+    get:
+      summary: Get organization
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Organization details
+        "404":
+          description: Not found
+    patch:
+      summary: Update organization
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OrganizationUpdateRequest"
+      responses:
+        "200":
+          description: Organization updated
+    delete:
+      summary: Delete organization
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OrganizationDeleteRequest"
+      responses:
+        "200":
+          description: Organization deleted
+  /api/orgs/{orgId}/switch:
+    post:
+      summary: Switch active organization
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Active organization switched
+  /api/orgs/{orgId}/members:
+    get:
+      summary: List members
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Member list
+  /api/orgs/{orgId}/invitations:
+    get:
+      summary: List invitations
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Invitation list
+    post:
+      summary: Create invitation
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InvitationCreateRequest"
+      responses:
+        "201":
+          description: Invitation created
+  /api/orgs/{orgId}/invitations/{invitationId}:
+    delete:
+      summary: Revoke invitation
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: invitationId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfirmTrueRequest"
+      responses:
+        "200":
+          description: Invitation revoked
+  /api/orgs/{orgId}/members/{userId}:
+    patch:
+      summary: Update member role
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: userId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MemberUpdateRequest"
+      responses:
+        "200":
+          description: Member updated
+    delete:
+      summary: Remove member
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: userId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfirmTrueRequest"
+      responses:
+        "200":
+          description: Member removed
+  /api/orgs/{orgId}/transfer-ownership:
+    post:
+      summary: Transfer ownership
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TransferOwnershipRequest"
+      responses:
+        "200":
+          description: Ownership transferred
+  /api/orgs/{orgId}/assessments:
+    get:
+      summary: List assessments
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Assessment list
+    post:
+      summary: Create assessment
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AssessmentCreateRequest"
+      responses:
+        "201":
+          description: Assessment created
+  /api/orgs/{orgId}/assessments/export:
+    get:
+      summary: Export assessments
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Assessment export
+  /api/orgs/{orgId}/assessments/{assessmentId}:
+    get:
+      summary: Get assessment
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: assessmentId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Assessment details
+        "404":
+          description: Not found
+    delete:
+      summary: Delete assessment
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: assessmentId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfirmTrueRequest"
+      responses:
+        "200":
+          description: Assessment deleted
+  /api/orgs/{orgId}/audit-logs:
+    get:
+      summary: List audit logs
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Audit log page
+  /api/orgs/{orgId}/audit-logs/export:
+    get:
+      summary: Export audit logs
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Audit log export
+  /api/orgs/{orgId}/audit-logs/archives:
+    get:
+      summary: List audit archives
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Archive list
+    post:
+      summary: Create audit archive
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfirmTrueRequest"
+      responses:
+        "201":
+          description: Archive created
+        "409":
+          description: Overlap or conflict
+        "413":
+          description: Window too large
+  /api/orgs/{orgId}/audit-logs/archives/{archiveId}:
+    get:
+      summary: Get audit archive
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: archiveId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Archive entries
+        "409":
+          description: Digest mismatch
+  /api/orgs/{orgId}/chat:
+    post:
+      summary: Send chat message
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatRequest"
+      responses:
+        "200":
+          description: Chat response
+  /api/orgs/{orgId}/chat/conversations:
+    get:
+      summary: List conversations
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Conversation list
+  /api/orgs/{orgId}/chat/conversations/{conversationId}:
+    get:
+      summary: Get conversation
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: conversationId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Conversation details
+    delete:
+      summary: Delete conversation
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: conversationId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfirmTrueRequest"
+      responses:
+        "200":
+          description: Conversation deleted
+  /api/orgs/{orgId}/chat/audit:
+    get:
+      summary: List chat audit
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Chat audit list
+    post:
+      summary: Export chat audit
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatAuditExportRequest"
+      responses:
+        "200":
+          description: Chat audit export
+  /api/orgs/{orgId}/chat/audit-config:
+    patch:
+      summary: Update chat audit config
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatAuditConfigRequest"
+      responses:
+        "200":
+          description: Config updated
+  /api/orgs/{orgId}/api-keys:
+    get:
+      summary: List API keys
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: API key list
+    post:
+      summary: Create API key
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ApiKeyCreateRequest"
+      responses:
+        "201":
+          description: API key created
+  /api/orgs/{orgId}/api-keys/{keyId}:
+    delete:
+      summary: Revoke API key
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: keyId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfirmTrueRequest"
+      responses:
+        "200":
+          description: API key revoked
+  /api/orgs/{orgId}/api-keys/{keyId}/rotate:
+    post:
+      summary: Rotate API key
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: keyId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ApiKeyRotateRequest"
+      responses:
+        "200":
+          description: API key rotated
+  /api/orgs/{orgId}/scim-tokens:
+    get:
+      summary: List SCIM tokens
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: SCIM token list
+    post:
+      summary: Create SCIM token
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ScimTokenCreateRequest"
+      responses:
+        "201":
+          description: SCIM token created
+  /api/orgs/{orgId}/scim-tokens/{tokenId}:
+    delete:
+      summary: Revoke SCIM token
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: tokenId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfirmTrueRequest"
+      responses:
+        "200":
+          description: SCIM token revoked
+  /api/orgs/{orgId}/scim-groups:
+    get:
+      summary: List SCIM groups
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: SCIM group list
+  /api/orgs/{orgId}/scim-groups/{groupId}/role-mapping:
+    put:
+      summary: Set SCIM group role mapping
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: groupId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ScimRoleMappingRequest"
+      responses:
+        "200":
+          description: Mapping set
+    delete:
+      summary: Remove SCIM group role mapping
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: groupId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfirmTrueRequest"
+      responses:
+        "200":
+          description: Mapping removed
+  /api/orgs/{orgId}/sso:
+    get:
+      summary: SSO status
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: SSO configuration
+    put:
+      summary: Configure SSO
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SsoConfigRequest"
+      responses:
+        "200":
+          description: SSO configured
+    delete:
+      summary: Disable SSO
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfirmTrueRequest"
+      responses:
+        "200":
+          description: SSO disabled
+  /api/orgs/{orgId}/saml:
+    get:
+      summary: SAML status
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: SAML configuration
+    put:
+      summary: Configure SAML
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SamlConfigRequest"
+      responses:
+        "200":
+          description: SAML configured
+    delete:
+      summary: Disable SAML
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfirmTrueRequest"
+      responses:
+        "200":
+          description: SAML disabled
+  /api/orgs/{orgId}/contract:
+    get:
+      summary: Contract summary
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Contract summary
+    put:
+      summary: Configure contract
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ContractConfigRequest"
+      responses:
+        "200":
+          description: Contract configured
+    delete:
+      summary: Remove contract
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfirmTrueRequest"
+      responses:
+        "200":
+          description: Contract removed
+  /api/orgs/{orgId}/usage:
+    get:
+      summary: Usage status
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Usage status
+  /api/orgs/{orgId}/siem:
+    get:
+      summary: SIEM status
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: SIEM configuration
+    put:
+      summary: Configure SIEM
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SiemConfigRequest"
+      responses:
+        "200":
+          description: SIEM configured
+    delete:
+      summary: Remove SIEM
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfirmTrueRequest"
+      responses:
+        "200":
+          description: SIEM removed
+  /api/orgs/{orgId}/siem/test:
+    post:
+      summary: Test SIEM delivery
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Test result
+  /api/orgs/{orgId}/security/status:
+    get:
+      summary: Security status
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Security status
+  /api/orgs/{orgId}/security/outbox:
+    get:
+      summary: List security outbox
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Outbox list
+  /api/orgs/{orgId}/security/outbox/process:
+    post:
+      summary: Process security outbox
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Processing result
+  /api/orgs/{orgId}/security/outbox/{eventId}/retry:
+    post:
+      summary: Retry outbox event
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: eventId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Retry queued
+  /api/orgs/{orgId}/security/outbox/{eventId}:
+    delete:
+      summary: Discard outbox event
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: eventId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfirmTrueRequest"
+      responses:
+        "200":
+          description: Event discarded
+  /api/orgs/{orgId}/governance:
+    get:
+      summary: Governance summary
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Governance summary
+  /api/orgs/{orgId}/governance/purge:
+    post:
+      summary: Purge expired data
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PurgeRequest"
+      responses:
+        "200":
+          description: Purge completed
+  /api/orgs/{orgId}/data-export:
+    get:
+      summary: Export organization data
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Organization data export
+  /api/orgs/{orgId}/monitoring/status:
+    get:
+      summary: Monitoring status
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Monitoring status
+  /api/orgs/{orgId}/monitoring/config:
+    patch:
+      summary: Update monitoring config
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MonitoringConfigRequest"
+      responses:
+        "200":
+          description: Config updated
+  /api/orgs/{orgId}/monitoring/assets:
+    get:
+      summary: List monitoring assets
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Asset list
+    post:
+      summary: Create monitoring asset
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MonitoringAssetCreateRequest"
+      responses:
+        "201":
+          description: Asset created
+  /api/orgs/{orgId}/monitoring/assets/{assetId}:
+    get:
+      summary: Get monitoring asset
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: assetId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Asset details
+    patch:
+      summary: Update monitoring asset
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: assetId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MonitoringAssetUpdateRequest"
+      responses:
+        "200":
+          description: Asset updated
+    delete:
+      summary: Delete monitoring asset
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: assetId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfirmTrueRequest"
+      responses:
+        "200":
+          description: Asset deleted
+  /api/orgs/{orgId}/monitoring/assets/{assetId}/rotate-token:
+    post:
+      summary: Rotate monitoring asset token
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: assetId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfirmTrueRequest"
+      responses:
+        "200":
+          description: Token rotated
+  /api/orgs/{orgId}/monitoring/observations:
+    get:
+      summary: List monitoring observations
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Observation list
+  /api/orgs/{orgId}/monitoring/incidents:
+    get:
+      summary: List monitoring incidents
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Incident list
+  /api/orgs/{orgId}/monitoring/incidents/{incidentId}:
+    get:
+      summary: Get monitoring incident
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: incidentId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Incident details
+  /api/orgs/{orgId}/monitoring/incidents/{incidentId}/acknowledge:
+    post:
+      summary: Acknowledge monitoring incident
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: incidentId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfirmTrueRequest"
+      responses:
+        "200":
+          description: Incident acknowledged
+  /api/orgs/{orgId}/monitoring/incidents/{incidentId}/resolve:
+    post:
+      summary: Resolve monitoring incident
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: incidentId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfirmTrueRequest"
+      responses:
+        "200":
+          description: Incident resolved
+  /scim/v2/{orgId}/ServiceProviderConfig:
+    get:
+      summary: SCIM service provider config
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      security:
+        - scimBearer: []
+      responses:
+        "200":
+          description: SCIM config
+  /scim/v2/{orgId}/Users:
+    get:
+      summary: List SCIM users
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+        - in: query
+          name: startIndex
+          schema:
+            type: integer
+        - in: query
+          name: count
+          schema:
+            type: integer
+        - in: query
+          name: filter
+          schema:
+            type: string
+      security:
+        - scimBearer: []
+      responses:
+        "200":
+          description: SCIM user list
+    post:
+      summary: Create SCIM user
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      security:
+        - scimBearer: []
+      requestBody:
+        required: true
+        content:
+          application/scim+json:
+            schema:
+              $ref: "#/components/schemas/ScimUser"
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ScimUser"
+      responses:
+        "201":
+          description: SCIM user created
+  /scim/v2/{orgId}/Users/{userId}:
+    get:
+      summary: Get SCIM user
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: userId
+          required: true
+          schema:
+            type: string
+      security:
+        - scimBearer: []
+      responses:
+        "200":
+          description: SCIM user
+        "404":
+          description: Not found
+    put:
+      summary: Replace SCIM user
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: userId
+          required: true
+          schema:
+            type: string
+      security:
+        - scimBearer: []
+      requestBody:
+        required: true
+        content:
+          application/scim+json:
+            schema:
+              $ref: "#/components/schemas/ScimUser"
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ScimUser"
+      responses:
+        "200":
+          description: SCIM user replaced
+    patch:
+      summary: Patch SCIM user
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: userId
+          required: true
+          schema:
+            type: string
+      security:
+        - scimBearer: []
+      requestBody:
+        required: true
+        content:
+          application/scim+json:
+            schema:
+              $ref: "#/components/schemas/ScimPatch"
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ScimPatch"
+      responses:
+        "200":
+          description: SCIM user patched
+    delete:
+      summary: Delete SCIM user
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: userId
+          required: true
+          schema:
+            type: string
+      security:
+        - scimBearer: []
+      responses:
+        "204":
+          description: SCIM user deleted
+  /scim/v2/{orgId}/Groups:
+    get:
+      summary: List SCIM groups
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      security:
+        - scimBearer: []
+      responses:
+        "200":
+          description: SCIM group list
+    post:
+      summary: Create SCIM group
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      security:
+        - scimBearer: []
+      requestBody:
+        required: true
+        content:
+          application/scim+json:
+            schema:
+              $ref: "#/components/schemas/ScimGroup"
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ScimGroup"
+      responses:
+        "201":
+          description: SCIM group created
+  /scim/v2/{orgId}/Groups/{groupId}:
+    get:
+      summary: Get SCIM group
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: groupId
+          required: true
+          schema:
+            type: string
+      security:
+        - scimBearer: []
+      responses:
+        "200":
+          description: SCIM group
+    put:
+      summary: Replace SCIM group
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: groupId
+          required: true
+          schema:
+            type: string
+      security:
+        - scimBearer: []
+      requestBody:
+        required: true
+        content:
+          application/scim+json:
+            schema:
+              $ref: "#/components/schemas/ScimGroup"
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ScimGroup"
+      responses:
+        "200":
+          description: SCIM group replaced
+    patch:
+      summary: Patch SCIM group
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: groupId
+          required: true
+          schema:
+            type: string
+      security:
+        - scimBearer: []
+      requestBody:
+        required: true
+        content:
+          application/scim+json:
+            schema:
+              $ref: "#/components/schemas/ScimPatch"
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ScimPatch"
+      responses:
+        "200":
+          description: SCIM group patched
+    delete:
+      summary: Delete SCIM group
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: groupId
+          required: true
+          schema:
+            type: string
+      security:
+        - scimBearer: []
+      responses:
+        "204":
+          description: SCIM group deleted
+  /scim/v2/{orgId}/Bulk:
+    post:
+      summary: SCIM bulk operation
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      security:
+        - scimBearer: []
+      requestBody:
+        required: true
+        content:
+          application/scim+json:
+            schema:
+              $ref: "#/components/schemas/ScimBulkRequest"
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ScimBulkRequest"
+      responses:
+        "200":
+          description: Bulk result
+components:
+  securitySchemes:
+    cookieSession:
+      type: apiKey
+      in: cookie
+      name: __Host-agentguard_session
+    csrf:
+      type: apiKey
+      in: header
+      name: X-CSRF-Token
+    bearerApiKey:
+      type: http
+      scheme: bearer
+      bearerFormat: agk_...
+    scimBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: organization-scoped SCIM token
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: string
+    RegisterRequest:
+      type: object
+      required: [name, email, password, organizationName]
+      properties:
+        name:
+          type: string
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+        organizationName:
+          type: string
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+    MfaLoginRequest:
+      type: object
+      properties:
+        challengeId:
+          type: string
+        code:
+          type: string
+    EmailRequest:
+      type: object
+      properties:
+        email:
+          type: string
+          format: email
+    ResetPasswordRequest:
+      type: object
+      properties:
+        token:
+          type: string
+        password:
+          type: string
+    InvitationAcceptRequest:
+      type: object
+      properties:
+        token:
+          type: string
+    MfaConfirmRequest:
+      type: object
+      properties:
+        code:
+          type: string
+    PasswordConfirmRequest:
+      type: object
+      properties:
+        password:
+          type: string
+    StepUpRequest:
+      type: object
+      properties:
+        password:
+          type: string
+    PasswordChangeRequest:
+      type: object
+      properties:
+        currentPassword:
+          type: string
+        newPassword:
+          type: string
+    AccountDeleteRequest:
+      type: object
+      properties:
+        password:
+          type: string
+        confirm:
+          type: string
+    OrganizationCreateRequest:
+      type: object
+      properties:
+        name:
+          type: string
+    OrganizationUpdateRequest:
+      type: object
+      properties:
+        name:
+          type: string
+        assessmentRetentionDays:
+          type: integer
+        chatRetentionDays:
+          type: ["integer", "null"]
+        requireMfa:
+          type: boolean
+    OrganizationDeleteRequest:
+      type: object
+      properties:
+        password:
+          type: string
+        confirm:
+          type: string
+    InvitationCreateRequest:
+      type: object
+      properties:
+        email:
+          type: string
+          format: email
+        role:
+          type: string
+    ConfirmTrueRequest:
+      type: object
+      properties:
+        confirm:
+          type: boolean
+    MemberUpdateRequest:
+      type: object
+      properties:
+        role:
+          type: string
+        clearRoleOverride:
+          type: boolean
+    TransferOwnershipRequest:
+      type: object
+      properties:
+        targetUserId:
+          type: string
+        password:
+          type: string
+        confirm:
+          type: string
+    AssessmentCreateRequest:
+      type: object
+      properties:
+        configuration:
+          type: object
+    MonitoringIngestRequest:
+      type: object
+      properties:
+        assetId:
+          type: string
+        observedAt:
+          type: integer
+        configuration:
+          type: object
+    ChatRequest:
+      type: object
+      properties:
+        message:
+          type: string
+        conversationId:
+          type: string
+    ChatAuditExportRequest:
+      type: object
+      properties:
+        reason:
+          type: string
+    ChatAuditConfigRequest:
+      type: object
+      properties:
+        enabled:
+          type: boolean
+    ApiKeyCreateRequest:
+      type: object
+      properties:
+        name:
+          type: string
+        scopes:
+          type: array
+          items:
+            type: string
+        expiresAt:
+          type: integer
+    ApiKeyRotateRequest:
+      type: object
+      properties:
+        confirm:
+          type: boolean
+    ScimTokenCreateRequest:
+      type: object
+      properties:
+        name:
+          type: string
+    ScimRoleMappingRequest:
+      type: object
+      properties:
+        role:
+          type: string
+          enum: [admin, analyst, viewer]
+    SsoConfigRequest:
+      type: object
+      properties:
+        issuer:
+          type: string
+        clientId:
+          type: string
+        clientSecret:
+          type: string
+    SamlConfigRequest:
+      type: object
+      properties:
+        idpEntityId:
+          type: string
+        ssoUrl:
+          type: string
+        certificate:
+          type: string
+    ContractConfigRequest:
+      type: object
+      properties:
+        plan:
+          type: string
+        seats:
+          type: integer
+    SiemConfigRequest:
+      type: object
+      properties:
+        url:
+          type: string
+        events:
+          type: array
+          items:
+            type: string
+    PurgeRequest:
+      type: object
+      properties:
+        olderThanDays:
+          type: integer
+    MonitoringConfigRequest:
+      type: object
+      properties:
+        enabled:
+          type: boolean
+    MonitoringAssetCreateRequest:
+      type: object
+      properties:
+        name:
+          type: string
+        assetType:
+          type: string
+    MonitoringAssetUpdateRequest:
+      type: object
+      properties:
+        name:
+          type: string
+        enabled:
+          type: boolean
+    ScimUser:
+      type: object
+      properties:
+        userName:
+          type: string
+        displayName:
+          type: string
+        active:
+          type: boolean
+        externalId:
+          type: string
+    ScimPatch:
+      type: object
+      properties:
+        Operations:
+          type: array
+          items:
+            type: object
+    ScimGroup:
+      type: object
+      properties:
+        displayName:
+          type: string
+        members:
+          type: array
+          items:
+            type: object
+    ScimBulkRequest:
+      type: object
+      properties:
+        Operations:
+          type: array
+          items:
+            type: object

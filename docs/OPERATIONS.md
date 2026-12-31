@@ -51,7 +51,7 @@ npm run restore:local -- --backup ./backups/<file>.sqlite --manifest ./backups/<
 Use `--hmac-key-file <path>` instead of the environment variable when preferred. The key is never written to the manifest or output.
 
 - Backup runs `PRAGMA integrity_check` and `PRAGMA foreign_key_check` on source and copy, compares table names and row counts, creates files with mode `0600`, signs the manifest with HMAC-SHA256, fsyncs, and renames atomically.
-- Format is `agentguard-local-backup-v2` with `hmacAlgorithm: "HMAC-SHA256"`. Schema version 8 requires all enterprise, monitoring, SAML, SCIM Groups, SCIM group role mappings, contract, usage, and billing webhook tables.
+- Format is `agentguard-local-backup-v2` with `hmacAlgorithm: "HMAC-SHA256"`. Schema version 8 requires all enterprise, monitoring, SAML, SCIM Groups, SCIM group role mappings, contract, usage, and billing webhook tables. Migration 0010 adds columns to `organization_members` but does not add a table or change the backup schema version.
 - Restore verifies the manifest shape and HMAC first, then file size, SHA-256, SQLite integrity, foreign keys, schema version, table list, and row counts. It copies to a mode-0600 temporary file, re-verifies, and atomically replaces the target. Existing targets require `--force`.
 
 ## Production backup and recovery requirements
@@ -78,7 +78,7 @@ The script is static and offline. `ready: true` means all offline checks pass; `
 ## Deployment checklist
 
 1. Create the intended D1 database and set its real ID in `wrangler.jsonc`.
-2. Apply migrations in a controlled environment first, including `0004_enterprise.sql`, `0005_monitoring.sql`, `0006_enterprise_identity_contracts.sql`, `0007_admin_chat_audit_billing.sql`, `0008_organization_mfa_enforcement.sql`, and `0009_scim_group_role_mappings.sql`.
+2. Apply migrations in a controlled environment first, including `0004_enterprise.sql`, `0005_monitoring.sql`, `0006_enterprise_identity_contracts.sql`, `0007_admin_chat_audit_billing.sql`, `0008_organization_mfa_enforcement.sql`, `0009_scim_group_role_mappings.sql`, and `0010_scim_manual_role_overrides.sql`.
 3. Set `APP_ORIGIN` (and matching `PUBLIC_APP_URL` if used), `EMAIL_FROM`, `EMAIL_API_KEY`.
 4. Generate and set `CREDENTIAL_ENCRYPTION_KEY` and `AUDIT_ARCHIVE_HMAC_KEY`.
 5. Configure Workers AI and optionally `AI_GATEWAY_URL` / `AI_GATEWAY_TOKEN`.
