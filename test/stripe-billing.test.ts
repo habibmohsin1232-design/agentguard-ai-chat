@@ -53,6 +53,51 @@ describe("stripe billing webhook", () => {
 		}
 	});
 
+	it("accepts any matching v1 signature and does not treat database failures as duplicates", async () => {
+		const test = createTestEnv();
+		const org = seedOrganization(test.db, { name: "Stripe Retry Org" });
+		test.env.STRIPE_WEBHOOK_SECRET = "whsec_test";
+		try {
+			const payload = JSON.stringify({
+				id: "evt_stripe_retry",
+				type: "checkout.session.completed",
+				data: { object: { metadata: { organization_id: org.id, plan_code: "enterprise_pilot" } } }
+			});
+			const signature = await signStripe("whsec_test", payload);
+			const multi = signature.replace("v1=", "v1=deadbeef,v1=");
+			const steadyDb = test.db;
+			let failInsert = true;
+			const wrappedDb = {
+				prepare(sql: string) {
+					if (failInsert && sql.includes("INSERT INTO billing_webhook_events")) {
+						return { bind: () => ({ run: async () => { throw new Error("simulated database outage"); } }) };
+					}
+					return steadyDb.prepare(sql);
+				},
+				batch: (statements: unknown[]) => steadyDb.batch(statements as never)
+			} as unknown as D1Database;
+			const response = await handlePlatformRequest(new Request("https://agentguard.test/api/billing/stripe/webhook", {
+				method: "POST",
+				headers: { "stripe-signature": multi, "Content-Type": "application/json" },
+				body: payload
+			}), { ...test.env, DB: wrappedDb }, test.ctx as never);
+			expect(response.status).toBe(503);
+			expect(steadyDb.query("SELECT COUNT(*) AS count FROM billing_webhook_events WHERE event_id = 'evt_stripe_retry'")[0].count).toBe(0);
+			expect(steadyDb.query("SELECT COUNT(*) AS count FROM organization_contracts WHERE organization_id = ?", org.id)[0].count).toBe(0);
+
+			failInsert = false;
+			const accepted = await handlePlatformRequest(new Request("https://agentguard.test/api/billing/stripe/webhook", {
+				method: "POST",
+				headers: { "stripe-signature": multi, "Content-Type": "application/json" },
+				body: payload
+			}), test.env, test.ctx as never);
+			expect(accepted.status).toBe(200);
+			expect(test.db.query<{ status: string }>("SELECT status FROM organization_contracts WHERE organization_id = ?", org.id)[0].status).toBe("active");
+		} finally {
+			test.cleanup();
+		}
+	});
+
 	it("rejects invalid signatures", async () => {
 		const test = createTestEnv();
 		test.env.STRIPE_WEBHOOK_SECRET = "whsec_test";

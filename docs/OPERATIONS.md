@@ -17,7 +17,7 @@ This document separates implemented application behavior from operator and Cloud
 
 ## Security event delivery and SIEM
 
-Each security-related audit event also inserts an outbox row. The outbox row contains event type, organization/actor references, and timestamps, not audit metadata or request data. A Worker cron runs every minute for outbox processing; cleanup runs on the every-15-minute boundary.
+Each security-related audit event also inserts an outbox row. This includes directly recorded events for registration, organization creation, ownership transfer, organization deletion, and account deletion; the audit row and outbox row share the same event ID. The outbox row contains event type, organization/actor references, and timestamps, not audit metadata or request data. A Worker cron runs every minute for outbox processing; cleanup runs on the every-15-minute boundary.
 
 - If the organization has no enabled SIEM webhook, rows become `skipped` with note `siem_not_configured`.
 - If the event is not subscribed, the row becomes `skipped` with note `event_not_subscribed`.
@@ -26,6 +26,7 @@ Each security-related audit event also inserts an outbox row. The outbox row con
 - SIEM requests include `X-AgentGuard-Event`, `X-AgentGuard-Timestamp`, and `X-AgentGuard-Signature: sha256=<hmac>` over `<timestamp>.<body>`.
 - SIEM URLs must be HTTPS on port 443, with no credentials, query, fragment, loopback, private IP literal, or common internal hostname. Redirects are rejected.
 - Global security alerts remain provider-neutral and use the allowlisted static alert payload with `SECURITY_ALERT_WEBHOOK_URL` and optional `SECURITY_ALERT_WEBHOOK_TOKEN`.
+- Stripe webhook processing checks every supplied `v1` signature. A unique-constraint conflict for an already stored Stripe event ID returns `duplicate: true`; other database failures return 503 so Stripe retries delivery.
 
 ## Audit archive policy
 

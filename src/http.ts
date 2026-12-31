@@ -25,9 +25,13 @@ export function asString(value: unknown, max = 160): string | null {
 		: null;
 }
 
-export async function readJsonBody(request: Request, maxBytes = 64 * 1024): Promise<JsonRecord | Response> {
+export async function readJsonBody(
+	request: Request,
+	maxBytes = 64 * 1024,
+	acceptedContentTypes: readonly string[] = ["application/json"]
+): Promise<JsonRecord | Response> {
 	const contentType = request.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
-	if (contentType !== "application/json") return fail("Content-Type must be application/json", 415);
+	if (!contentType || !acceptedContentTypes.includes(contentType)) return fail("Content-Type must be application/json", 415);
 	const declared = request.headers.get("content-length");
 	if (declared !== null) {
 		const length = Number(declared);

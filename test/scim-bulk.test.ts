@@ -48,6 +48,42 @@ describe("SCIM 2.0 bulk operations", () => {
     }
   });
 
+  it("accepts application/scim+json bodies and reactivates a disabled account on re-provisioning", async () => {
+    const { test, org, ownerSession } = await setup();
+    try {
+      const call = (session: { token: string; csrf: string }, path: string, body?: unknown, method?: string) =>
+        handlePlatformRequest(apiRequest(path, { session, method, body }), test.env, test.ctx as never);
+      const token = (await (await call(ownerSession, `/api/orgs/${org.id}/scim-tokens`, { name: "SCIM JSON IdP", role: "viewer" })).json() as { value: string }).value;
+      const base = `https://agentguard.test/scim/v2/${org.id}/Users`;
+      const create = await handlePlatformRequest(new Request(base, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/scim+json; charset=utf-8" },
+        body: JSON.stringify({ schemas: ["urn:ietf:params:scim:schemas:core:2.0:User"], userName: "scimjson.user@example.test", displayName: "SCIM JSON User" })
+      }), test.env, test.ctx as never);
+      expect(create.status).toBe(201);
+      expect(create.headers.get("content-type")).toContain("application/scim+json");
+      const created = await create.json() as { id: string };
+      expect(test.db.query<{ disabled_at: number | null }>("SELECT disabled_at FROM users WHERE id = ?", created.id)[0].disabled_at).toBeNull();
+
+      const removed = await handlePlatformRequest(new Request(`${base}/${created.id}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token}` }
+      }), test.env, test.ctx as never);
+      expect(removed.status).toBe(204);
+      expect(test.db.query<{ disabled_at: number | null }>("SELECT disabled_at FROM users WHERE id = ?", created.id)[0].disabled_at).toBeTypeOf("number");
+
+      const reprovisioned = await handlePlatformRequest(new Request(base, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/scim+json" },
+        body: JSON.stringify({ userName: "scimjson.user@example.test", displayName: "SCIM JSON User" })
+      }), test.env, test.ctx as never);
+      expect(reprovisioned.status).toBe(201);
+      expect(test.db.query<{ disabled_at: number | null }>("SELECT disabled_at FROM users WHERE id = ?", created.id)[0].disabled_at).toBeNull();
+    } finally {
+      test.cleanup();
+    }
+  });
+
   it("rejects invalid bulk requests and enforces tenant boundaries", async () => {
     const { test, org, otherOrg, ownerSession, otherSession } = await setup();
     try {

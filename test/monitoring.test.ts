@@ -512,7 +512,7 @@ describe("continuous AI agent security monitoring", () => {
 					return test.db.prepare(sql);
 				},
 				batch(statements: Array<{ sql: string; params: unknown[] }>) {
-					if (failCompletedAudit && statements.some(statement => statement.sql.includes("INTO audit_logs") && statement.params.includes("monitoring.scheduled_check_completed"))) {
+					if (failCompletedAudit && statements.some(statement => statement.sql.includes("INTO audit_logs") && statement.params.includes("monitoring.scheduled_check_completed") && statement.params.includes(org.id))) {
 						failCompletedAudit = false;
 						throw new Error("simulated audit outage");
 					}

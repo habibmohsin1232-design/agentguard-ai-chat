@@ -497,12 +497,16 @@ async function register(request: Request, env: Env): Promise<Response> {
 	const user = { id: crypto.randomUUID(), email };
 	const orgId = crypto.randomUUID();
 	const now = nowSeconds();
+	const organizationCreatedId = crypto.randomUUID();
+	const registeredId = crypto.randomUUID();
 	await env.DB.batch([
 		env.DB.prepare("INSERT INTO users (id, email, display_name, password_hash, created_at) VALUES (?, ?, ?, ?, ?)").bind(user.id, email, name, passwordHash, now),
 		env.DB.prepare("INSERT INTO organizations (id, name, created_at) VALUES (?, ?, ?)").bind(orgId, organizationName, now),
 		env.DB.prepare("INSERT INTO organization_members (organization_id, user_id, role, joined_at) VALUES (?, ?, 'owner', ?)").bind(orgId, user.id, now),
-		env.DB.prepare("INSERT INTO audit_logs (id, organization_id, actor_user_id, event_type, metadata_json, created_at) VALUES (?, ?, ?, 'organization.created', '{}', ?)").bind(crypto.randomUUID(), orgId, user.id, now),
-		env.DB.prepare("INSERT INTO audit_logs (id, organization_id, actor_user_id, event_type, metadata_json, created_at) VALUES (?, ?, ?, 'auth.registered', '{}', ?)").bind(crypto.randomUUID(), orgId, user.id, now)
+		env.DB.prepare("INSERT INTO audit_logs (id, organization_id, actor_user_id, event_type, metadata_json, created_at) VALUES (?, ?, ?, 'organization.created', '{}', ?)").bind(organizationCreatedId, orgId, user.id, now),
+		env.DB.prepare("INSERT INTO security_event_outbox (id, organization_id, actor_user_id, event_type, created_at, available_at, attempts, max_attempts, status) VALUES (?, ?, ?, 'organization.created', ?, ?, 0, 5, 'pending')").bind(organizationCreatedId, orgId, user.id, now, now),
+		env.DB.prepare("INSERT INTO audit_logs (id, organization_id, actor_user_id, event_type, metadata_json, created_at) VALUES (?, ?, ?, 'auth.registered', '{}', ?)").bind(registeredId, orgId, user.id, now),
+		env.DB.prepare("INSERT INTO security_event_outbox (id, organization_id, actor_user_id, event_type, created_at, available_at, attempts, max_attempts, status) VALUES (?, ?, ?, 'auth.registered', ?, ?, 0, 5, 'pending')").bind(registeredId, orgId, user.id, now, now)
 	]);
 	return json({ message: GENERIC_REGISTRATION_MESSAGE }, 202);
 }
@@ -792,13 +796,21 @@ async function deleteAccount(request: Request, env: Env, session: SessionContext
 		env.DB.prepare("DELETE FROM users WHERE id = ?").bind(session.user.id)
 	];
 	for (const membership of memberships.results) {
+		const eventId = crypto.randomUUID();
 		statements.push(env.DB.prepare(
 			"INSERT INTO audit_logs (id, organization_id, actor_user_id, event_type, metadata_json, created_at) VALUES (?, ?, NULL, 'account.deleted', '{}', ?)"
-		).bind(crypto.randomUUID(), membership.organization_id, now));
+		).bind(eventId, membership.organization_id, now));
+		statements.push(env.DB.prepare(
+			"INSERT INTO security_event_outbox (id, organization_id, actor_user_id, event_type, created_at, available_at, attempts, max_attempts, status) VALUES (?, ?, NULL, 'account.deleted', ?, ?, 0, 5, 'pending')"
+		).bind(eventId, membership.organization_id, now, now));
 	}
+	const globalEventId = crypto.randomUUID();
 	statements.push(env.DB.prepare(
 		"INSERT INTO audit_logs (id, organization_id, actor_user_id, event_type, metadata_json, created_at) VALUES (?, NULL, NULL, 'account.deleted', '{}', ?)"
-	).bind(crypto.randomUUID(), now));
+	).bind(globalEventId, now));
+	statements.push(env.DB.prepare(
+		"INSERT INTO security_event_outbox (id, organization_id, actor_user_id, event_type, created_at, available_at, attempts, max_attempts, status) VALUES (?, NULL, NULL, 'account.deleted', ?, ?, 0, 5, 'pending')"
+	).bind(globalEventId, now, now));
 	await env.DB.batch(statements);
 	await dispatchSecurityAlert(env, context, "account.deleted");
 	return json({ message: "Account deleted." }, 200, { "Set-Cookie": cookie("", 0) });
@@ -811,10 +823,12 @@ async function createOrganization(request: Request, env: Env, session: SessionCo
 	if (!name) return fail("Organization name is required", 400);
 	const id = crypto.randomUUID();
 	const created = nowSeconds();
+	const createdEventId = crypto.randomUUID();
 	await env.DB.batch([
 		env.DB.prepare("INSERT INTO organizations (id, name, created_at) VALUES (?, ?, ?)").bind(id, name, created),
 		env.DB.prepare("INSERT INTO organization_members (organization_id, user_id, role, joined_at) VALUES (?, ?, 'owner', ?)").bind(id, session.user.id, created),
-		env.DB.prepare("INSERT INTO audit_logs (id, organization_id, actor_user_id, event_type, metadata_json, created_at) VALUES (?, ?, ?, 'organization.created', '{}', ?)").bind(crypto.randomUUID(), id, session.user.id, created),
+		env.DB.prepare("INSERT INTO audit_logs (id, organization_id, actor_user_id, event_type, metadata_json, created_at) VALUES (?, ?, ?, 'organization.created', '{}', ?)").bind(createdEventId, id, session.user.id, created),
+		env.DB.prepare("INSERT INTO security_event_outbox (id, organization_id, actor_user_id, event_type, created_at, available_at, attempts, max_attempts, status) VALUES (?, ?, ?, 'organization.created', ?, ?, 0, 5, 'pending')").bind(createdEventId, id, session.user.id, created, created),
 		env.DB.prepare("UPDATE sessions SET active_org_id = ? WHERE id = ?").bind(id, session.sessionId)
 	]);
 	return json({ id, name, role: "owner", created_at: created, assessment_retention_days: DEFAULT_ASSESSMENT_RETENTION_DAYS, chat_retention_days: null, effective_chat_retention_days: deploymentChatRetentionDays(env) }, 201);
@@ -924,6 +938,7 @@ async function transferOwnership(request: Request, env: Env, orgId: string, acto
 	const targetRole = await organizationRole(env, orgId, targetId);
 	if (!targetRole) return fail("Target member not found", 404);
 	const now = nowSeconds();
+	const transferAuditId = crypto.randomUUID();
 	try {
 		await env.DB.batch([
 			env.DB.prepare(
@@ -936,7 +951,8 @@ async function transferOwnership(request: Request, env: Env, orgId: string, acto
 				"INSERT INTO organization_transfer_guards (id, organization_id, actor_user_id, target_user_id, created_at) VALUES (CASE WHEN changes() = 1 AND (SELECT COUNT(*) FROM organization_members WHERE organization_id = ? AND role = 'owner' AND user_id = ?) = 1 AND (SELECT COUNT(*) FROM organization_members WHERE organization_id = ? AND role = 'admin' AND user_id = ?) = 1 AND (SELECT COUNT(*) FROM organization_members WHERE organization_id = ? AND user_id IN (?, ?)) = 2 THEN 1 ELSE 0 END, ?, ?, ?, ?)"
 			).bind(orgId, targetId, orgId, actor.user.id, orgId, actor.user.id, targetId, orgId, actor.user.id, targetId, now),
 			env.DB.prepare("DELETE FROM organization_transfer_guards WHERE id = 1").bind(),
-			env.DB.prepare("INSERT INTO audit_logs (id, organization_id, actor_user_id, event_type, metadata_json, created_at) VALUES (?, ?, ?, 'organization.ownership_transferred', ?, ?)").bind(crypto.randomUUID(), orgId, actor.user.id, JSON.stringify({ new_owner_user_id: targetId }), now)
+			env.DB.prepare("INSERT INTO audit_logs (id, organization_id, actor_user_id, event_type, metadata_json, created_at) VALUES (?, ?, ?, 'organization.ownership_transferred', ?, ?)").bind(transferAuditId, orgId, actor.user.id, JSON.stringify({ new_owner_user_id: targetId }), now),
+			env.DB.prepare("INSERT INTO security_event_outbox (id, organization_id, actor_user_id, event_type, created_at, available_at, attempts, max_attempts, status) VALUES (?, ?, ?, 'organization.ownership_transferred', ?, ?, 0, 5, 'pending')").bind(transferAuditId, orgId, actor.user.id, now, now)
 		]);
 	} catch (error) {
 		logInternalError(request, "ownership_transfer", error);
@@ -956,6 +972,7 @@ async function deleteOrganization(request: Request, env: Env, orgId: string, act
 	if (input.confirm !== organization.name) return fail("Type the exact organization name to confirm deletion", 400);
 	if (!await confirmPassword(env, actor.user.id, input.password)) return fail("Password confirmation failed", 403);
 	const now = nowSeconds();
+	const deletedEventId = crypto.randomUUID();
 	await env.DB.batch([
 		env.DB.prepare("DELETE FROM invitations WHERE organization_id = ?").bind(orgId),
 		env.DB.prepare("DELETE FROM assessments WHERE organization_id = ?").bind(orgId),
@@ -963,7 +980,8 @@ async function deleteOrganization(request: Request, env: Env, orgId: string, act
 		env.DB.prepare("DELETE FROM organization_members WHERE organization_id = ?").bind(orgId),
 		env.DB.prepare("UPDATE sessions SET active_org_id = NULL WHERE active_org_id = ?").bind(orgId),
 		env.DB.prepare("DELETE FROM organizations WHERE id = ?").bind(orgId),
-		env.DB.prepare("INSERT INTO audit_logs (id, organization_id, actor_user_id, event_type, metadata_json, created_at) VALUES (?, ?, ?, 'organization.deleted', '{}', ?)").bind(crypto.randomUUID(), orgId, actor.user.id, now)
+		env.DB.prepare("INSERT INTO audit_logs (id, organization_id, actor_user_id, event_type, metadata_json, created_at) VALUES (?, ?, ?, 'organization.deleted', '{}', ?)").bind(deletedEventId, orgId, actor.user.id, now),
+		env.DB.prepare("INSERT INTO security_event_outbox (id, organization_id, actor_user_id, event_type, created_at, available_at, attempts, max_attempts, status) VALUES (?, ?, ?, 'organization.deleted', ?, ?, 0, 5, 'pending')").bind(deletedEventId, orgId, actor.user.id, now, now)
 	]);
 	await dispatchSecurityAlert(env, context, "organization.deleted");
 	return json({ ok: true });
@@ -2257,10 +2275,11 @@ async function organizationRoute(request: Request, env: Env, url: URL, parts: st
 		if (request.method === "GET") {
 			const auth = await requireRole(env, request, orgId, "org:read");
 			if (auth instanceof Response) return auth;
-			const organization = await env.DB.prepare("SELECT id, name, created_at, assessment_retention_days, chat_retention_days FROM organizations WHERE id = ?").bind(orgId).first<{ id: string; name: string; created_at: number; assessment_retention_days: number; chat_retention_days: number | null }>();
+			const organization = await env.DB.prepare("SELECT id, name, created_at, assessment_retention_days, chat_retention_days, chat_audit_enabled FROM organizations WHERE id = ?").bind(orgId).first<{ id: string; name: string; created_at: number; assessment_retention_days: number; chat_retention_days: number | null; chat_audit_enabled: number }>();
 			return organization
 				? json({
 					...organization,
+					chat_audit_enabled: organization.chat_audit_enabled === 1,
 					effective_chat_retention_days: parseBoundedDays(organization.chat_retention_days, 1, MAX_CHAT_RETENTION_DAYS) ?? deploymentChatRetentionDays(env),
 					role: auth.role
 				})
@@ -2354,14 +2373,15 @@ async function stripeWebhook(request: Request, env: Env): Promise<Response> {
 	const raw = await request.text();
 	const parts = signature.split(",").map(part => part.trim());
 	const timestamp = parts.find(part => part.startsWith("t="))?.slice(2);
-	const v1 = parts.find(part => part.startsWith("v1="))?.slice(3);
-	if (!timestamp || !v1 || !/^\d+$/.test(timestamp)) return fail("Invalid Stripe signature", 400);
+	const v1Signatures = parts.filter(part => part.startsWith("v1=")).map(part => part.slice(3));
+	if (!timestamp || !v1Signatures.length || !/^\d+$/.test(timestamp)) return fail("Invalid Stripe signature", 400);
 	const age = Math.abs(Math.floor(Date.now() / 1000) - Number(timestamp));
 	if (age > 300) return fail("Stale Stripe signature", 400);
 	const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
 	const signed = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`${timestamp}.${raw}`));
 	const expected = [...new Uint8Array(signed)].map(byte => byte.toString(16).padStart(2, "0")).join("");
-	if (expected.length !== v1.length || !constantTimeEqual(new TextEncoder().encode(expected), new TextEncoder().encode(v1))) {
+	const signatureMatches = v1Signatures.some(v1 => expected.length === v1.length && constantTimeEqual(new TextEncoder().encode(expected), new TextEncoder().encode(v1)));
+	if (!signatureMatches) {
 		return fail("Invalid Stripe signature", 400);
 	}
 	let event: any;
@@ -2380,7 +2400,13 @@ async function stripeWebhook(request: Request, env: Env): Promise<Response> {
 		await env.DB.prepare(
 			"INSERT INTO billing_webhook_events (id, provider, event_id, event_type, organization_id, received_at, payload_hash) VALUES (?, 'stripe', ?, ?, ?, ?, ?)"
 		).bind(crypto.randomUUID(), eventId, eventType, organizationId, nowSeconds(), payloadHash).run();
-	} catch {
+	} catch (error) {
+		// Only a stored event with the same provider event ID is a replay. Other
+		// database failures must surface so Stripe retries the delivery.
+		const existing = await env.DB.prepare(
+			"SELECT id FROM billing_webhook_events WHERE provider = 'stripe' AND event_id = ?"
+		).bind(eventId).first<{ id: string }>();
+		if (!existing) throw error;
 		return json({ received: true, duplicate: true });
 	}
 
@@ -2484,6 +2510,9 @@ export async function handlePlatformRequest(request: Request, env: Env, context?
 	const stripeWebhookPost = url.pathname === "/api/billing/stripe/webhook" && request.method === "POST";
 	if (["POST", "PUT", "PATCH", "DELETE"].includes(request.method) && !machineBearer && !samlPostBack && !stripeWebhookPost && !verifyOrigin(request, env)) return fail("Invalid request origin", 403);
 	try {
+		// Await the dispatch inside this try block so rejected async route
+		// handlers are logged and converted to a sanitized 503 response.
+		return await (async () => {
 		const pathname = url.pathname;
 		if (pathname === "/api/health") {
 			if (request.method !== "GET") return fail("Method not allowed", 405);
@@ -2607,6 +2636,7 @@ export async function handlePlatformRequest(request: Request, env: Env, context?
 			return organizationRoute(request, env, url, parts, context);
 		}
 		return fail("Not found", 404);
+		})();
 	} catch (error) {
 		logInternalError(request, "request", error);
 		return fail("Service temporarily unavailable", 503);

@@ -11,11 +11,11 @@ AgentGuard Global is a Cloudflare Workers platform for read-only AI-agent securi
 - Account security: TOTP MFA with encrypted secrets, one-time recovery codes, replay protection, 15-minute step-up authentication, session listing/revocation, password change, export, and deletion.
 - OIDC SSO with discovery, PKCE S256, single-use state bound to a browser cookie, nonce, JWKS signature verification, exact issuer/audience checks, and verified-email account linking. Client secrets are encrypted at rest.
 - Enterprise API keys with allowlisted scopes, expiry, hashing, rotation, revocation, rate limiting, and audit events.
-- SCIM 2.0 user provisioning (`/scim/v2/:organizationId/Users`) with organization-scoped bearer tokens, hashed storage, pagination, filters, create/read/update/patch/delete, owner protection, and bulk operations.
+- SCIM 2.0 user provisioning (`/scim/v2/:organizationId/Users`) with organization-scoped bearer tokens, hashed storage, pagination, filters, create/read/update/patch/delete, owner protection, bulk operations, and `application/json` or `application/scim+json` request bodies. Re-provisioning a previously deleted SCIM user clears the disabled state.
 - SAML 2.0 SSO with signed assertions, durable request and replay protection, metadata, auto-provisioning, and seat entitlement checks.
 - SCIM 2.0 Groups (`/scim/v2/:organizationId/Groups`) with organization-scoped membership, deprovisioning lifecycle handling, and bulk operations.
 - Enterprise contracts with enterprise-only plans, external invoicing, seat/asset/assessment/observation limits, effective dates, status controls, and immutable usage metering enforced by database triggers.
-- Durable security-event outbox with scheduled processing, exponential-backoff retries, dead-letter state, manual retry, and discard.
+- Durable security-event outbox with scheduled processing, exponential-backoff retries, dead-letter state, manual retry, and discard. Security events recorded directly during registration, organization creation, ownership transfer, organization deletion, and account deletion also create matching outbox rows.
 - SIEM webhook integration with HTTPS-only SSRF protections, encrypted signing secret, HMAC request signatures, secret redaction, and test delivery.
 - Optional Cloudflare AI Gateway with automatic Workers AI fallback.
 - Scheduled maintenance every 15 minutes: expired sessions, password resets, invitations, MFA challenges, OIDC states, rate-limit records, old outbox rows, and expired chat history for all organizations including inactive and removed users. Chat history is also removed when a member is removed.
@@ -24,7 +24,7 @@ AgentGuard Global is a Cloudflare Workers platform for read-only AI-agent securi
 - Append-only organization audit log with pagination and export. Signed audit archives with SHA-256 digest, HMAC-SHA256 signature, 500-event/512 KiB limits, unique windows, overlap trigger, and append-only triggers.
 - Persistent per-user/per-organization chat with configurable retention.
 - Organization-controlled chat auditing, disabled by default, with administrator access requiring a recorded reason.
-- Verified Stripe billing webhook receiver with idempotency tracking and contract provisioning.
+- Verified Stripe billing webhook receiver with idempotency tracking and contract provisioning. Multiple `v1` signatures are checked; only a stored provider event ID is treated as a replay, and other database errors return 503 so Stripe retries.
 - Provider-neutral security alerts with static allowlisted payloads and a configured HTTPS webhook.
 - Local/test backup and restore with mode-0600 backup and manifest files, HMAC-signed manifests, atomic writes, SHA-256 checks, integrity checks, foreign-key checks, schema validation, and restore re-verification.
 - Offline staging readiness checks for D1, preview database rejection, Workers AI binding and adapter, cookies/HSTS, email/origin, enterprise secrets, AI Gateway URL, and migration files/tracking.

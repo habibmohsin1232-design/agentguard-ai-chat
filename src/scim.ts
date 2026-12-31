@@ -10,6 +10,10 @@ const ERROR_SCHEMA = "urn:ietf:params:scim:api:messages:2.0:Error";
 const LIST_SCHEMA = "urn:ietf:params:scim:api:messages:2.0:ListResponse";
 const GROUP_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:Group";
 
+function readScimJsonBody(request: Request) {
+	return readJsonBody(request, 64 * 1024, ["application/json", "application/scim+json"]);
+}
+
 function scimJson(data: unknown, status = 200, headers?: HeadersInit): Response {
 	const resultHeaders = new Headers(headers);
 	resultHeaders.set("Content-Type", SCIM_CONTENT_TYPE);
@@ -270,7 +274,7 @@ async function handleScimGroupRequest(request: Request, env: Env, orgId: string,
 	}
 
 	if (!resourceId && request.method === "POST") {
-		const input = await readJsonBody(request);
+		const input = await readScimJsonBody(request);
 		if (input instanceof Response) return scimError("Invalid JSON body", 400);
 		const displayName = asString(input.displayName, 100);
 		if (!displayName) return scimError("displayName is required", 400, "invalidValue");
@@ -316,7 +320,7 @@ async function handleScimGroupRequest(request: Request, env: Env, orgId: string,
 	}
 
 	if (request.method === "PUT" || request.method === "PATCH") {
-		const input = await readJsonBody(request);
+		const input = await readScimJsonBody(request);
 		if (input instanceof Response) return scimError("Invalid JSON body", 400);
 		if (request.method === "PUT" && !Array.isArray(input.members)) return scimError("members array is required", 400, "invalidValue");
 		let displayName = current.group.display_name;
@@ -413,7 +417,7 @@ async function handleScimGroupRequest(request: Request, env: Env, orgId: string,
 }
 
 async function handleScimBulkRequest(request: Request, env: Env, orgId: string, baseUrl: string): Promise<Response> {
-	const input = await readJsonBody(request);
+	const input = await readScimJsonBody(request);
 	if (input instanceof Response) return scimError("Invalid JSON body", 400);
 	if (!Array.isArray(input.Operations) || input.Operations.length === 0) {
 		return scimError("Operations array is required", 400, "invalidSyntax");
@@ -542,7 +546,7 @@ export async function handleScimRequest(request: Request, env: Env, pathname: st
 	}
 
 	if (!resourceId && request.method === "POST") {
-		const input = await readJsonBody(request);
+		const input = await readScimJsonBody(request);
 		if (input instanceof Response) return scimError("Invalid JSON body", 400);
 		const rawEmail = typeof input.userName === "string" ? input.userName.trim().toLowerCase() : "";
 		if (!validEmail(rawEmail)) return scimError("A valid userName email is required", 400, "invalidValue");
@@ -566,6 +570,7 @@ export async function handleScimRequest(request: Request, env: Env, pathname: st
 			if (blocked) return scimError("Enterprise plan seat limit reached or contract is not active", 403, "mutability");
 			try {
 				await env.DB.batch([
+					env.DB.prepare("UPDATE users SET disabled_at = NULL WHERE id = ?").bind(userId),
 					env.DB.prepare("INSERT INTO organization_members (organization_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)").bind(orgId, userId, auth.role, now),
 					env.DB.prepare("INSERT INTO scim_identities (organization_id, user_id, external_id, user_name, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)").bind(orgId, userId, externalId, rawEmail, now, now)
 				]);
@@ -622,7 +627,7 @@ export async function handleScimRequest(request: Request, env: Env, pathname: st
 	}
 
 	if (request.method === "PATCH" || request.method === "PUT") {
-		const input = await readJsonBody(request);
+		const input = await readScimJsonBody(request);
 		if (input instanceof Response) return scimError("Invalid JSON body", 400);
 		const ops: Array<{ op: string; path: string; value: unknown }> = [];
 		if (request.method === "PATCH") {

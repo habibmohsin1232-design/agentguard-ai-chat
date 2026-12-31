@@ -16,7 +16,7 @@ Registration and invitation responses do not reveal whether an email is already 
 
 Persistent throttles use a hash of the trusted `CF-Connecting-IP`, action, and (where appropriate) account identity. User-provided forwarding headers are ignored. Each bucket increment is one SQL `INSERT ... ON CONFLICT DO UPDATE ... RETURNING count` statement; tests exercise concurrent increments against local SQLite. Cleanup of expired rows is a separate batch and is not part of the counter update. Cloudflare D1 behavior under distributed production load has not been benchmarked in this repository; configure Cloudflare edge protections and monitor D1 capacity for production traffic.
 
-Internal errors are logged as structured JSON with the operation, method, sanitized path, and error class name. Request bodies, passwords, emails, tokens, secrets, error messages, and provider responses are not logged. Email provider failures log only a status or error class name.
+Internal errors, including rejected async route handlers, are logged as structured JSON with the operation, method, sanitized path, and error class name, and the client receives a sanitized 503 response. Request bodies, passwords, emails, tokens, secrets, error messages, and provider responses are not logged. Email provider failures log only a status or error class name.
 
 ## Monitoring and incidents
 
@@ -153,7 +153,7 @@ Organization owner/admin routes (step-up required for mutations):
 - `GET /api/orgs/:organizationId/security/status`, `GET .../security/outbox`, `POST .../security/outbox/process`, `POST .../security/outbox/:eventId/retry`, `DELETE .../security/outbox/:eventId`
 - `GET /api/orgs/:organizationId/governance`, `POST .../governance/purge`, `GET .../data-export`
 
-SCIM base URL: `https://<app-origin>/scim/v2/<organizationId>` with `GET|POST .../Users`, `GET|PUT|PATCH|DELETE .../Users/:id`, and `GET .../ServiceProviderConfig`. Use SCIM bearer tokens created in the dashboard. API keys use `Authorization: Bearer agk_...` and allowlisted scopes; they cannot manage the organization or transfer ownership.
+SCIM base URL: `https://<app-origin>/scim/v2/<organizationId>` with `GET|POST .../Users`, `GET|PUT|PATCH|DELETE .../Users/:id`, Groups and Bulk routes, and `GET .../ServiceProviderConfig`. SCIM request bodies accept `application/json` and `application/scim+json`. Use SCIM bearer tokens created in the dashboard. API keys use `Authorization: Bearer agk_...` and allowlisted scopes; they cannot manage the organization or transfer ownership.
 
 OIDC callback URL: `https://<app-origin>/api/auth/sso/callback`. Configure the same URL at the identity provider. Discovery uses `<issuer>/.well-known/openid-configuration`; PKCE S256, state, nonce, JWKS validation, verified email, and safe linking are enforced. OIDC-created accounts receive an unusable random password hash and must use SSO or password reset.
 

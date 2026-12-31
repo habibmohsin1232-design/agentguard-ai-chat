@@ -4,7 +4,7 @@ import { buildSiemEvent, configuredSiemWebhook, deliverSiemWebhook, redactSecret
 import { recordAuditEvent } from "../src/audit";
 import { processSecurityOutbox, shouldQueueSecurityEvent } from "../src/outbox";
 import { hmacSha256Hex } from "../src/security";
-import { apiRequest, createTestEnv, seedMembership, seedOrganization, seedSession, seedUser } from "./helpers/platform";
+import { DEFAULT_PASSWORD, apiRequest, createTestEnv, seedMembership, seedOrganization, seedSession, seedUser } from "./helpers/platform";
 
 afterEach(() => {
 	vi.unstubAllGlobals();
@@ -206,6 +206,50 @@ describe("SIEM URL safety, redirects, signatures, and redaction", () => {
 			expect((await call(analystSession, `/api/orgs/${org.id}/siem`, { confirm: true }, "DELETE")).status).toBe(403);
 			expect((await call(ownerSession, `/api/orgs/${org.id}/siem`, { confirm: true }, "DELETE")).status).toBe(200);
 			expect(test.db.query("SELECT COUNT(*) AS count FROM organization_siem_webhooks WHERE organization_id = ?", org.id)[0].count).toBe(0);
+		} finally {
+			test.cleanup();
+		}
+	});
+});
+
+describe("security event outbox coverage for direct audit events", () => {
+	it("queues outbox events for registration, organization creation, ownership transfer, organization deletion, and account deletion", async () => {
+		const { test, org, analyst, analystSession, ownerSession } = await setup();
+		try {
+			const register = await handlePlatformRequest(apiRequest("/api/register", {
+				body: { name: "New Owner", email: "new-outbox-owner@example.test", organizationName: "Outbox Registered Org", password: "long-enough-password-123" }
+			}), test.env, test.ctx as never);
+			expect(register.status).toBe(202);
+			const registeredOrg = test.db.query<{ id: string }>("SELECT id FROM organizations WHERE name = 'Outbox Registered Org'")[0];
+			const registrationEvents = test.db.query<{ event_type: string }>("SELECT event_type FROM security_event_outbox WHERE organization_id = ? ORDER BY event_type", registeredOrg.id);
+			expect(registrationEvents.map(row => row.event_type)).toEqual(["auth.registered", "organization.created"]);
+
+			const call = (session: { token: string; csrf: string }, path: string, body?: unknown, method?: string) =>
+				handlePlatformRequest(apiRequest(path, { session, method, body }), test.env, test.ctx as never);
+			const createdOrg = await call(ownerSession, "/api/orgs", { name: "Outbox Session Org" }, "POST");
+			expect(createdOrg.status).toBe(201);
+			const createdOrgId = (await createdOrg.json() as { id: string }).id;
+			expect(test.db.query("SELECT COUNT(*) AS count FROM security_event_outbox WHERE organization_id = ? AND event_type = 'organization.created'", createdOrgId)[0].count).toBe(1);
+
+			const transferred = await call(ownerSession, `/api/orgs/${org.id}/transfer-ownership`, { userId: analyst.id, password: DEFAULT_PASSWORD, confirm: "TRANSFER" });
+			expect(transferred.status).toBe(200);
+			expect(test.db.query("SELECT COUNT(*) AS count FROM security_event_outbox WHERE organization_id = ? AND event_type = 'organization.ownership_transferred'", org.id)[0].count).toBe(1);
+
+			const deletedOrg = await call(analystSession, `/api/orgs/${org.id}`, { confirm: org.name, password: DEFAULT_PASSWORD }, "DELETE");
+			expect(deletedOrg.status).toBe(200);
+			expect(test.db.query("SELECT COUNT(*) AS count FROM security_event_outbox WHERE organization_id = ? AND event_type = 'organization.deleted'", org.id)[0].count).toBe(1);
+
+			const member = await seedUser(test.db, { email: "outbox-delete-member@example.test" });
+			const deleteOrg = seedOrganization(test.db, { name: "Outbox Account Delete Org" });
+			seedMembership(test.db, deleteOrg.id, member.id, "analyst");
+			const accountSession = await seedSession(test.db, { userId: member.id, organizationId: deleteOrg.id, token: "outbox-member-delete-session" });
+			const accountDelete = await call(accountSession, "/api/account", { password: DEFAULT_PASSWORD, confirm: "DELETE" }, "DELETE");
+			expect(accountDelete.status).toBe(200);
+			expect(test.db.query("SELECT COUNT(*) AS count FROM security_event_outbox WHERE organization_id = ? AND event_type = 'account.deleted'", deleteOrg.id)[0].count).toBe(1);
+			expect(test.db.query("SELECT COUNT(*) AS count FROM security_event_outbox WHERE organization_id IS NULL AND event_type = 'account.deleted'")[0].count).toBe(1);
+			const accountAudit = test.db.query<{ id: string }>("SELECT id FROM audit_logs WHERE organization_id = ? AND event_type = 'account.deleted'", deleteOrg.id)[0];
+			const accountOutbox = test.db.query<{ id: string }>("SELECT id FROM security_event_outbox WHERE organization_id = ? AND event_type = 'account.deleted'", deleteOrg.id)[0];
+			expect(accountOutbox.id).toBe(accountAudit.id);
 		} finally {
 			test.cleanup();
 		}

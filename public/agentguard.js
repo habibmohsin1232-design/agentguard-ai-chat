@@ -142,6 +142,7 @@ async function loadOrganizationSettings() {
 		byId("organization-settings-form").elements.name.value = organization.name;
 		byId("organization-settings-form").elements.assessmentRetentionDays.value = organization.assessment_retention_days;
 		byId("organization-settings-form").elements.chatRetentionDays.value = organization.chat_retention_days ?? "";
+		byId("chat-audit-enabled").checked = Boolean(organization.chat_audit_enabled);
 	} catch (error) {
 		setNotice("workspace-message", error.message, "error");
 	}
