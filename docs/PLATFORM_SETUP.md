@@ -18,6 +18,10 @@ Persistent throttles use a hash of the trusted `CF-Connecting-IP`, action, and (
 
 Internal errors are logged as structured JSON with the operation, method, sanitized path, and error class name. Request bodies, passwords, emails, tokens, secrets, error messages, and provider responses are not logged. Email provider failures log only a status or error class name.
 
+## Monitoring and incidents
+
+Monitoring is event-driven: collectors submit authenticated observations to `POST /api/monitoring/ingest`, and the Worker assesses configuration snapshots in memory with the read-only engine. It is not continuous inline interception of customer traffic. Every 15 minutes the Cron Trigger also runs a scheduled monitoring sweep. The sweep uses a hashed bucket claim in `rate_limits` for idempotent, concurrency-safe execution, marks active assets with no evidence for 24 hours as `unknown` with a null outcome, records `monitoring.scheduled_check_completed` or `monitoring.scheduled_check_failed` audit events, and releases the claim on failure so the next run can retry. It never creates incidents from missing evidence or ordinary health checks. A configuration change that increases risk (higher severity, higher risk score, or new findings after a lower-risk observation) opens or updates a deduplicated `risk-regression` incident. Retention cleanup deletes old observations and old resolved incidents in the same scheduled maintenance job.
+
 ## Roles
 
 | Capability | Owner | Admin | Analyst | Viewer |
@@ -185,6 +189,7 @@ Current intentional limitations:
 - MFA, OIDC SSO, SCIM, API keys, SIEM, and AI Gateway require live staging verification with real providers. OIDC requires a provider discovery document, JWKS, and verified email claims.
 - Local/test SQLite backup and restore scripts are implemented with HMAC manifests, mode-0600 files, integrity/foreign-key checks, and schema validation. Production D1 backup, point-in-time restore, and production restore drills remain operator/Cloudflare requirements. See [OPERATIONS.md](OPERATIONS.md).
 - Assessment engine is a static configuration review, not an external penetration test.
+- Monitoring is ingest-driven with a scheduled 15-minute sweep; it does not inspect runtime traffic or contact customer agents. Incident and finding severities use `high`, `medium`, and `low`, while asset security status uses `critical`, `warning`, `healthy`, and `unknown`.
 - Audit logs and archives are append-only and retained after organization deletion; there is no per-event audit deletion workflow. Archives do not delete hot audit events.
 - Security alert delivery requires an operator-configured HTTPS webhook. SIEM delivery requires a per-organization HTTPS webhook; without one, outbox events are marked skipped.
 - The app does not claim production certification.

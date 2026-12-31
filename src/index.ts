@@ -1,5 +1,6 @@
 import { handlePlatformRequest } from "./platform";
 import { runScheduledMaintenance } from "./lifecycle";
+import { runScheduledMonitoring } from "./monitoring";
 import { processSecurityOutbox } from "./outbox";
 import type { Env } from "./types";
 
@@ -31,6 +32,13 @@ function secureResponse(response: Response): Response {
 	});
 }
 
+function logScheduledFailure(event: string, error: unknown): void {
+	console.error(JSON.stringify({
+		event,
+		errorName: error instanceof Error ? error.name : "UnknownError"
+	}));
+}
+
 export default {
 	async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
 		const response = await handlePlatformRequest(request, env, ctx);
@@ -41,15 +49,23 @@ export default {
 			const now = Math.floor(Date.now() / 1000);
 			const minute = new Date(controller.scheduledTime).getUTCMinutes();
 			if (minute % 15 === 0) {
-				await runScheduledMaintenance(env, now);
+				try {
+					await runScheduledMaintenance(env, now);
+				} catch (error) {
+					logScheduledFailure("scheduled_maintenance_failed", error);
+				}
+				try {
+					await runScheduledMonitoring(env, now);
+				} catch (error) {
+					logScheduledFailure("scheduled_monitoring_failed", error);
+				}
 			}
-			await processSecurityOutbox(env);
-		})().catch(error => {
-			console.error(JSON.stringify({
-				event: "scheduled_maintenance_failed",
-				errorName: error instanceof Error ? error.name : "UnknownError"
-			}));
-		});
+			try {
+				await processSecurityOutbox(env);
+			} catch (error) {
+				logScheduledFailure("scheduled_outbox_failed", error);
+			}
+		})();
 		ctx.waitUntil(task);
 	}
 } satisfies ExportedHandler<Env>;

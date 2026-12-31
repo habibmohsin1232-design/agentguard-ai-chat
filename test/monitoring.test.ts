@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { handlePlatformRequest } from "../src/platform";
 import { runScheduledMaintenance } from "../src/lifecycle";
+import { runScheduledMonitoring } from "../src/monitoring";
 import { sha256 } from "../src/security";
 import { APP_ORIGIN, apiRequest, createTestEnv, seedMembership, seedOrganization, seedSession, seedUser } from "./helpers/platform";
 
@@ -393,6 +394,102 @@ describe("continuous AI agent security monitoring", () => {
 
 			const secondOrg = statusResponse; // status used above
 			expect(secondOrg.status).toBeTruthy();
+		} finally {
+			test.cleanup();
+		}
+	});
+
+	it("opens a deduplicated incident when a configuration change increases risk and ignores ordinary health checks", async () => {
+		const { test, org, ownerSession } = await setup();
+		try {
+			const created = await createAsset(test, ownerSession, org.id);
+			const token = created.ingestToken;
+			const safe = await handlePlatformRequest(ingestRequest(token, { configuration: SAFE_CONFIG }, "risk-safe-0001"), test.env, test.ctx as never);
+			expect(safe.status).toBe(201);
+			expect((await safe.json() as { incidents: unknown[] }).incidents).toEqual([]);
+
+			const risky = await handlePlatformRequest(ingestRequest(token, { configuration: RISKY_CONFIG }, "risk-risky-0001"), test.env, test.ctx as never);
+			expect(risky.status).toBe(201);
+			const riskyBody = await risky.json() as { incidents: Array<{ id: string; dedupe_key: string; action: string; severity: string }> };
+			const regression = riskyBody.incidents.find(item => item.dedupe_key === "risk-regression");
+			expect(regression).toBeTruthy();
+			expect(regression!.action).toBe("opened");
+			expect(regression!.severity).toBe("high");
+			expect(test.db.query("SELECT COUNT(*) AS count FROM audit_logs WHERE organization_id = ? AND event_type = 'monitoring.incident_opened'", org.id)[0].count).toBe(riskyBody.incidents.filter(item => item.action === "opened").length);
+
+			const repeated = await handlePlatformRequest(ingestRequest(token, { configuration: RISKY_CONFIG }, "risk-risky-0002"), test.env, test.ctx as never);
+			expect(repeated.status).toBe(201);
+			const repeatedBody = await repeated.json() as { incidents: Array<{ dedupe_key: string; action: string }> };
+			expect(repeatedBody.incidents.some(item => item.dedupe_key === "risk-regression")).toBe(false);
+			expect(test.db.query("SELECT COUNT(*) AS count FROM monitoring_incidents WHERE organization_id = ? AND asset_id = ? AND dedupe_key = 'risk-regression'", org.id, created.asset.id)[0].count).toBe(1);
+
+			const improved = await handlePlatformRequest(ingestRequest(token, { configuration: SAFE_CONFIG }, "risk-safe-0002"), test.env, test.ctx as never);
+			expect(improved.status).toBe(201);
+			expect((await improved.json() as { incidents: unknown[] }).incidents).toEqual([]);
+			expect(test.db.query("SELECT COUNT(*) AS count FROM monitoring_incidents WHERE organization_id = ? AND asset_id = ? AND dedupe_key = 'risk-regression'", org.id, created.asset.id)[0].count).toBe(1);
+
+			const incidentCountBeforeHealth = test.db.query<{ count: number }>("SELECT COUNT(*) AS count FROM monitoring_incidents WHERE organization_id = ?", org.id)[0].count;
+			const health = await handlePlatformRequest(ingestRequest(token, {
+				observationType: "health_check",
+				summary: "Agent process is running"
+			}, "health-check-0001"), test.env, test.ctx as never);
+			expect(health.status).toBe(201);
+			const healthBody = await health.json() as { observation: { outcome: string; finding_count: number; severity: string }; incidents: unknown[] };
+			expect(healthBody.observation.outcome).toBe("inconclusive");
+			expect(healthBody.observation.finding_count).toBe(0);
+			expect(healthBody.incidents).toEqual([]);
+			expect(test.db.query<{ count: number }>("SELECT COUNT(*) AS count FROM monitoring_incidents WHERE organization_id = ?", org.id)[0].count).toBe(incidentCountBeforeHealth);
+		} finally {
+			test.cleanup();
+		}
+	});
+
+	it("runs idempotent, concurrency-safe scheduled monitoring with retry and audit records", async () => {
+		const { test, org, ownerSession } = await setup();
+		try {
+			const created = await createAsset(test, ownerSession, org.id);
+			const token = created.ingestToken;
+			const ingested = await handlePlatformRequest(ingestRequest(token, { configuration: SAFE_CONFIG }, "scheduled-seed-0001"), test.env, test.ctx as never);
+			expect(ingested.status).toBe(201);
+			const now = Math.floor(Date.now() / 1000);
+			test.db.execute("UPDATE monitoring_assets SET last_seen_at = ? WHERE id = ?", now - 25 * 3600, created.asset.id);
+			expect(test.db.query("SELECT security_status FROM monitoring_assets WHERE id = ?", created.asset.id)[0].security_status).toBe("healthy");
+
+			// A failed organization sweep releases the bucket claim so the next run can retry.
+			const failingDb = {
+				prepare(sql: string) {
+					if (sql.includes("UPDATE monitoring_assets")) throw new Error("simulated outage");
+					return test.db.prepare(sql);
+				}
+			} as unknown as D1Database;
+			const failingEnv = { ...test.env, DB: failingDb } as typeof test.env;
+			const failed = await runScheduledMonitoring(failingEnv, now + 900);
+			expect(failed.ran).toBe(true);
+			expect(failed.failedOrganizations).toBe(2);
+			const failedBucket = (now + 900) - ((now + 900) % 900);
+			const failedClaimKey = await sha256(`monitoring-scheduled\n${failedBucket}`);
+			expect(test.db.query<{ count: number }>("SELECT COUNT(*) AS count FROM rate_limits WHERE key_hash = ?", failedClaimKey)[0].count).toBe(0);
+			expect(test.db.query("SELECT security_status FROM monitoring_assets WHERE id = ?", created.asset.id)[0].security_status).toBe("healthy");
+
+			const [first, second] = await Promise.all([
+				runScheduledMonitoring(test.env, now),
+				runScheduledMonitoring(test.env, now)
+			]);
+			expect([first.ran, second.ran].filter(Boolean)).toHaveLength(1);
+			const ran = first.ran ? first : second;
+			expect(ran.assetsMarkedUnknown).toBe(1);
+			expect(test.db.query("SELECT security_status, last_outcome FROM monitoring_assets WHERE id = ?", created.asset.id)[0]).toMatchObject({ security_status: "unknown", last_outcome: null });
+			expect(test.db.query("SELECT COUNT(*) AS count FROM monitoring_incidents WHERE organization_id = ?", org.id)[0].count).toBe(0);
+			expect(test.db.query("SELECT COUNT(*) AS count FROM audit_logs WHERE organization_id = ? AND event_type = 'monitoring.scheduled_check_completed'", org.id)[0].count).toBe(1);
+
+			const replay = await runScheduledMonitoring(test.env, now);
+			expect(replay.ran).toBe(false);
+			expect(replay.assetsMarkedUnknown).toBe(0);
+
+			// The same bucket that failed earlier can be retried once the database recovers.
+			const retried = await runScheduledMonitoring(test.env, now + 900);
+			expect(retried.ran).toBe(true);
+			expect(retried.failedOrganizations).toBe(0);
 		} finally {
 			test.cleanup();
 		}

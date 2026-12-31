@@ -19,6 +19,8 @@ const MAX_FINDINGS_BYTES = 32 * 1024;
 const MAX_OBSERVATION_AGE_SECONDS = 30 * 86400;
 const MAX_FUTURE_SKEW_SECONDS = 300;
 const INGEST_RATE_LIMIT = 120;
+const SCHEDULED_MONITORING_INTERVAL_SECONDS = 900;
+const STALE_ASSET_SECONDS = 24 * 3600;
 
 export interface MonitoringAssetRow {
 	id: string;
@@ -184,6 +186,92 @@ export async function authenticateMonitoringIngest(request: Request, env: Env): 
 	await env.DB.prepare("UPDATE monitoring_assets SET ingest_token_last_used_at = ? WHERE id = ? AND organization_id = ?")
 		.bind(nowSeconds(), row.id, row.organization_id).run();
 	return row;
+}
+
+export interface ScheduledMonitoringResult {
+	ran: boolean;
+	bucketStart: number;
+	assetsChecked: number;
+	assetsMarkedUnknown: number;
+	failedOrganizations: number;
+	completedAt: number;
+}
+
+export async function runScheduledMonitoring(env: Env, now = nowSeconds()): Promise<ScheduledMonitoringResult> {
+	const bucketStart = now - (now % SCHEDULED_MONITORING_INTERVAL_SECONDS);
+	const result: ScheduledMonitoringResult = {
+		ran: false,
+		bucketStart,
+		assetsChecked: 0,
+		assetsMarkedUnknown: 0,
+		failedOrganizations: 0,
+		completedAt: now
+	};
+	const claimKey = await sha256(`monitoring-scheduled\n${bucketStart}`);
+	const claim = await env.DB.prepare(
+		"INSERT INTO rate_limits (key_hash, window_start, count, expires_at) VALUES (?, ?, 1, ?) " +
+		"ON CONFLICT(key_hash, window_start) DO NOTHING RETURNING count"
+	).bind(claimKey, bucketStart, bucketStart + SCHEDULED_MONITORING_INTERVAL_SECONDS * 2).first<{ count: number }>();
+	if (!claim) return result;
+	result.ran = true;
+	const releaseClaim = async () => {
+		await env.DB.prepare("DELETE FROM rate_limits WHERE key_hash = ? AND window_start = ?").bind(claimKey, bucketStart).run();
+	};
+	try {
+		const cutoff = now - STALE_ASSET_SECONDS;
+		const organizations = await env.DB.prepare("SELECT id FROM organizations ORDER BY id").bind().all<{ id: string }>();
+		for (const organization of organizations.results) {
+			try {
+				const checked = await env.DB.prepare(
+					"SELECT COUNT(*) AS count FROM monitoring_assets WHERE organization_id = ? AND state = 'active'"
+				).bind(organization.id).first<{ count: number }>();
+				const assetsChecked = Number(checked?.count ?? 0);
+				result.assetsChecked += assetsChecked;
+				const updated = await env.DB.prepare(
+					"UPDATE monitoring_assets SET security_status = 'unknown', last_outcome = NULL, updated_at = ? " +
+					"WHERE organization_id = ? AND state = 'active' AND security_status != 'unknown' " +
+					"AND (last_seen_at IS NULL OR last_seen_at < ?)"
+				).bind(now, organization.id, cutoff).run();
+				const markedUnknown = updated.meta.changes ?? 0;
+				result.assetsMarkedUnknown += markedUnknown;
+				if (markedUnknown > 0) {
+					await recordAuditEvent(env, organization.id, null, "monitoring.scheduled_check_completed", {
+						bucket_start: bucketStart,
+						assets_checked: assetsChecked,
+						assets_marked_unknown: markedUnknown,
+						stale_after_seconds: STALE_ASSET_SECONDS
+					}, { createdAt: now, queueOutbox: false });
+				}
+			} catch (error) {
+				result.failedOrganizations += 1;
+				console.error(JSON.stringify({
+					event: "monitoring_scheduled_check_failed",
+					bucketStart,
+					errorName: error instanceof Error ? error.name : "UnknownError"
+				}));
+				try {
+					await recordAuditEvent(env, organization.id, null, "monitoring.scheduled_check_failed", {
+						bucket_start: bucketStart,
+						error_name: error instanceof Error ? error.name : "UnknownError"
+					}, { createdAt: now, queueOutbox: false });
+				} catch {
+					// The database may be unavailable; the structured log above is the fallback.
+				}
+			}
+		}
+		if (result.failedOrganizations > 0) {
+			// Release the bucket claim so the next scheduled run can retry safely.
+			await releaseClaim();
+		}
+		return result;
+	} catch (error) {
+		try {
+			await releaseClaim();
+		} catch {
+			// Claim release is best effort; the row expires with the rate-limit window.
+		}
+		throw error;
+	}
 }
 
 async function ingestRateLimited(env: Env, request: Request, assetId: string): Promise<boolean> {
@@ -506,6 +594,10 @@ function riskScoreFor(findings: Array<{ severity: unknown }>): number {
 	return Math.min(100, score);
 }
 
+function severityRank(severity: string | null | undefined): number {
+	return severity === "high" ? 3 : severity === "medium" ? 2 : severity === "low" ? 1 : 0;
+}
+
 export async function ingestMonitoringObservation(request: Request, env: Env): Promise<Response> {
 	const asset = await authenticateMonitoringIngest(request, env);
 	if (!asset) return fail("Invalid monitoring ingest credential", 401);
@@ -584,6 +676,11 @@ export async function ingestMonitoringObservation(request: Request, env: Env): P
 	const riskChanged = previous
 		? previous.severity !== severity || previous.risk_score !== riskScore || previous.outcome !== assessment.outcome
 		: false;
+	const riskIncreased = previous !== null && (
+		severityRank(severity) > severityRank(previous.severity)
+		|| riskScore > previous.risk_score
+		|| (previous.outcome !== "configuration_risks_found" && assessment.outcome === "configuration_risks_found")
+	);
 	const observationId = crypto.randomUUID();
 	const contract = await loadContract(env, asset.organization_id);
 	const reservation = contract ? await recordUsage(env, asset.organization_id, "monitoring_observations", observationId, now) : { ok: true as const, id: null };
@@ -707,6 +804,56 @@ export async function ingestMonitoringObservation(request: Request, env: Env): P
 			source: "ai"
 		});
 		incidentResults.push({ id: incidentId, dedupe_key: dedupeKey, status: "open", severity: findingSeverity, action: "opened" });
+	}
+
+	if (riskIncreased && previous) {
+		const dedupeKey = "risk-regression";
+		const active = await env.DB.prepare(
+			"SELECT id, status, severity FROM monitoring_incidents WHERE organization_id = ? AND asset_id = ? AND dedupe_key = ? AND status IN ('open', 'acknowledged')"
+		).bind(asset.organization_id, asset.id, dedupeKey).first<{ id: string; status: string; severity: string }>();
+		if (active) {
+			await env.DB.batch([
+				env.DB.prepare(
+					"UPDATE monitoring_incidents SET last_seen_at = ?, observation_count = observation_count + 1, last_observation_id = ?, updated_at = ? WHERE id = ? AND organization_id = ?"
+				).bind(observedAt, observationId, now, active.id, asset.organization_id),
+				env.DB.prepare(
+					"INSERT INTO monitoring_incident_history (id, organization_id, incident_id, actor_user_id, action, note, created_at) VALUES (?, ?, ?, NULL, 'observed', ?, ?)"
+				).bind(crypto.randomUUID(), asset.organization_id, active.id, `Observation ${observationId}`, now)
+			]);
+			incidentResults.push({ id: active.id, dedupe_key: dedupeKey, status: active.status, severity: active.severity, action: "updated" });
+		} else {
+			const incidentId = crypto.randomUUID();
+			const regressionSeverity: "high" | "medium" = severity === "high" ? "high" : "medium";
+			const description = `Security risk increased from ${previous.severity} (score ${previous.risk_score}) to ${severity} (score ${riskScore}). Review the configuration change.`.slice(0, 1000);
+			let opened = false;
+			try {
+				await env.DB.batch([
+					env.DB.prepare(
+						"INSERT INTO monitoring_incidents (id, organization_id, asset_id, dedupe_key, title, description, severity, status, first_seen_at, last_seen_at, observation_count, last_observation_id, created_at, updated_at) " +
+						"VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, 1, ?, ?, ?)"
+					).bind(incidentId, asset.organization_id, asset.id, dedupeKey, "Security risk increased", description, regressionSeverity, observedAt, observedAt, observationId, now, now),
+					env.DB.prepare(
+						"INSERT INTO monitoring_incident_history (id, organization_id, incident_id, actor_user_id, action, note, created_at) VALUES (?, ?, ?, NULL, 'opened', ?, ?)"
+					).bind(crypto.randomUUID(), asset.organization_id, incidentId, `Observation ${observationId}`, now)
+				]);
+				opened = true;
+			} catch {
+				const raced = await env.DB.prepare(
+					"SELECT id, status, severity FROM monitoring_incidents WHERE organization_id = ? AND asset_id = ? AND dedupe_key = ? AND status IN ('open', 'acknowledged')"
+				).bind(asset.organization_id, asset.id, dedupeKey).first<{ id: string; status: string; severity: string }>();
+				if (!raced) throw new Error("Monitoring incident insert failed");
+				incidentResults.push({ id: raced.id, dedupe_key: dedupeKey, status: raced.status, severity: raced.severity, action: "updated" });
+			}
+			if (opened) {
+				await recordAuditEvent(env, asset.organization_id, null, "monitoring.incident_opened", {
+					incident_id: incidentId,
+					asset_id: asset.id,
+					rule_id: dedupeKey,
+					severity: regressionSeverity
+				});
+				incidentResults.push({ id: incidentId, dedupe_key: dedupeKey, status: "open", severity: regressionSeverity, action: "opened" });
+			}
+		}
 	}
 
 	const securityStatus = securityStatusFor(assessment.outcome, severity);
