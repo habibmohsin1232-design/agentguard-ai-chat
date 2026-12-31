@@ -11,7 +11,8 @@ const MIGRATION_0006 = readFileSync("migrations/0006_enterprise_identity_contrac
 const MIGRATION_0007 = readFileSync("migrations/0007_admin_chat_audit_billing.sql", "utf8");
 const MIGRATION_0008 = readFileSync("migrations/0008_organization_mfa_enforcement.sql", "utf8");
 const MIGRATION_0009 = readFileSync("migrations/0009_scim_group_role_mappings.sql", "utf8");
-const ALL_MIGRATIONS = [MIGRATION_0001, MIGRATION_0002, MIGRATION_0003, MIGRATION_0004, MIGRATION_0005, MIGRATION_0006, MIGRATION_0007, MIGRATION_0008, MIGRATION_0009];
+const MIGRATION_0010 = readFileSync("migrations/0010_scim_manual_role_overrides.sql", "utf8");
+const ALL_MIGRATIONS = [MIGRATION_0001, MIGRATION_0002, MIGRATION_0003, MIGRATION_0004, MIGRATION_0005, MIGRATION_0006, MIGRATION_0007, MIGRATION_0008, MIGRATION_0009, MIGRATION_0010];
 
 function createDatabase(apply: string[] = [MIGRATION_0001]) {
 	const db = new DatabaseSync(":memory:");

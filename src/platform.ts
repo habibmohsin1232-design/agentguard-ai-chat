@@ -943,9 +943,25 @@ async function memberMutation(request: Request, env: Env, orgId: string, targetI
 	}
 	const input = await bodyJson(request);
 	if (input instanceof Response) return input;
+	const clearOverride = input.clearRoleOverride === true || input.clearManualRoleOverride === true ||
+		input.clearOverride === true || input.roleOverride === false || input.manualRoleOverride === false ||
+		input.manualOverride === false || input.scimManaged === true || input.managedByScim === true ||
+		input.override === false;
+	if (clearOverride && (input.role === undefined || input.role === null)) {
+		if (actorRole !== "owner") return fail("Only the organization owner can clear a manual role override", 403);
+		await env.DB.prepare(
+			"UPDATE organization_members SET manual_role_override = 0, role_override = 0, manual_override = 0 WHERE organization_id = ? AND user_id = ? AND role != 'owner'"
+		).bind(orgId, targetId).run();
+		await logEvent(env, orgId, actor.user.id, "member.role_override_cleared", { user_id: targetId });
+		return json({ ok: true, role_override: false });
+	}
 	if (!validRole(input.role) || input.role === "owner") return fail("A valid non-owner role is required", 400);
 	if (actorRole === "admin" && input.role === "admin" && targetRole !== "admin") return fail("Only the owner can assign the admin role", 403);
 	await env.DB.prepare("UPDATE organization_members SET role = ? WHERE organization_id = ? AND user_id = ? AND role != 'owner'").bind(input.role, orgId, targetId).run();
+	const protectedOverride = actorRole === "owner";
+	await env.DB.prepare(
+		"UPDATE organization_members SET manual_role_override = ?, role_override = ?, manual_override = ? WHERE organization_id = ? AND user_id = ? AND role != 'owner'"
+	).bind(protectedOverride ? 1 : 0, protectedOverride ? 1 : 0, protectedOverride ? 1 : 0, orgId, targetId).run();
 	await logEvent(env, orgId, actor.user.id, "member.role_changed", { role: input.role });
 	return json({ ok: true });
 }

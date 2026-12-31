@@ -168,9 +168,10 @@ async function syncScimGroupRoles(
 	const changes: Array<{ user_id: string; previous_role: string; role: ScimMappedRole }> = [];
 	for (const userId of unique) {
 		const membership = await env.DB.prepare(
-			"SELECT role FROM organization_members WHERE organization_id = ? AND user_id = ?"
-		).bind(orgId, userId).first<{ role: string }>();
+			"SELECT role, manual_role_override, role_override, manual_override FROM organization_members WHERE organization_id = ? AND user_id = ?"
+		).bind(orgId, userId).first<{ role: string; manual_role_override: number | null; role_override: number | null; manual_override: number | null }>();
 		if (!membership || membership.role === "owner") continue;
+		if (Boolean(membership.manual_role_override) || Boolean(membership.role_override) || Boolean(membership.manual_override)) continue;
 		const mapped = await env.DB.prepare(
 			"SELECT m.role FROM scim_group_members g JOIN scim_group_role_mappings m ON m.organization_id = g.organization_id AND m.group_id = g.group_id " +
 			"WHERE g.organization_id = ? AND g.user_id = ?"
