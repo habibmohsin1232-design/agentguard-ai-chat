@@ -130,7 +130,7 @@ async function loadOrganizationData() {
 	byId("organization-delete-form").hidden = !isOwner;
 	byId("audit-list").replaceChildren();
 	const loads = [loadHistory(), loadOrganizationSettings(), loadMonitoring()];
-	if (canManage) loads.push(loadMembers(), loadInvitations(), loadAudit(), loadAuditArchives(), loadEnterpriseStatus(), loadContract(), loadApiKeys(), loadSso(), loadSaml(), loadScimTokens(), loadSiem(), loadOutbox());
+	if (canManage) loads.push(loadMembers(), loadInvitations(), loadAudit(), loadAuditArchives(), loadEnterpriseStatus(), loadContract(), loadApiKeys(), loadSso(), loadSaml(), loadScimTokens(), loadScimGroups(), loadSiem(), loadOutbox());
 	if (state.role !== "viewer") loads.push(loadChatHistory());
 	await Promise.allSettled(loads);
 }
@@ -927,6 +927,71 @@ async function loadScimTokens() {
 	}
 }
 
+async function loadScimGroups() {
+	if (!state.organizationId) return;
+	const target = byId("scim-groups-list");
+	try {
+		const result = await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/scim-groups`);
+		target.replaceChildren();
+		if (!result.groups.length) {
+			target.append(node("p", "muted", "No SCIM groups provisioned yet."));
+			return;
+		}
+		for (const group of result.groups) {
+			const card = node("article", "item");
+			card.append(
+				node("h3", "", `${group.display_name || group.group_id}`),
+				node("p", "muted", `${group.member_count} member(s) · mapped role: ${group.role || "none (base role)"}`)
+			);
+			if (group.external_id) card.append(node("p", "muted", `External ID: ${group.external_id}`));
+			const form = document.createElement("form");
+			form.className = "row";
+			const label = document.createElement("label");
+			label.textContent = "Role";
+			const select = document.createElement("select");
+			select.name = "role";
+			for (const role of (result.assignableRoles || ["admin", "analyst", "viewer"])) {
+				const option = document.createElement("option");
+				option.value = role;
+				option.textContent = role;
+				if (group.role === role) option.selected = true;
+				select.append(option);
+			}
+			label.append(select);
+			form.append(label);
+			const saveButton = node("button", "secondary fixed", "Save mapping");
+			saveButton.type = "button";
+			saveButton.addEventListener("click", async () => {
+				try {
+					await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/scim-groups/${encodeURIComponent(group.group_id)}/role-mapping`, "PUT", { role: select.value });
+					setNotice("scim-groups-message", `Role mapping saved for ${group.display_name || group.group_id}.`, "success");
+					await loadScimGroups();
+					await loadMembers();
+				} catch (error) { setNotice("scim-groups-message", error.message, "error"); }
+			});
+			form.append(saveButton);
+			if (group.role) {
+				const removeButton = node("button", "danger fixed", "Remove mapping");
+				removeButton.type = "button";
+				removeButton.addEventListener("click", async () => {
+					if (!window.confirm(`Remove role mapping for ${group.display_name || group.group_id}?`)) return;
+					try {
+						await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/scim-groups/${encodeURIComponent(group.group_id)}/role-mapping`, "DELETE", { confirm: true });
+						setNotice("scim-groups-message", `Role mapping removed for ${group.display_name || group.group_id}.`, "success");
+						await loadScimGroups();
+						await loadMembers();
+					} catch (error) { setNotice("scim-groups-message", error.message, "error"); }
+				});
+				form.append(removeButton);
+			}
+			card.append(form);
+			target.append(card);
+		}
+	} catch (error) {
+		target.replaceChildren(node("p", "notice error", error.message));
+	}
+}
+
 async function loadSiem() {
 	if (!state.organizationId) return;
 	const form = byId("siem-form");
@@ -1478,6 +1543,10 @@ async function bootstrap() {
 			await loadScimTokens();
 			await loadEnterpriseStatus();
 		} catch (error) { setNotice("scim-message", error.message, "error"); }
+	});
+	byId("scim-groups-refresh").addEventListener("click", async () => {
+		try { await loadScimGroups(); }
+		catch (error) { setNotice("scim-groups-message", error.message, "error"); }
 	});
 	byId("siem-form").addEventListener("submit", async event => {
 		event.preventDefault();

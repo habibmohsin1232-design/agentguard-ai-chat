@@ -236,6 +236,8 @@ export async function setScimGroupRoleMapping(request: Request, env: Env, orgId:
 	if (!groupId || groupId.length > 100) return fail("SCIM group not found", 404);
 	const role = input.role;
 	if (!isScimMappedRole(role)) return fail("role must be admin, analyst, or viewer", 400);
+	const actorRole = await env.DB.prepare("SELECT role FROM organization_members WHERE organization_id = ? AND user_id = ?").bind(orgId, actorId).first<{ role: string }>();
+	if (role === "admin" && actorRole?.role !== "owner") return fail("Only the organization owner can map a SCIM group to admin", 403);
 	const group = await env.DB.prepare(
 		"SELECT group_id FROM scim_groups WHERE organization_id = ? AND group_id = ?"
 	).bind(orgId, groupId).first<{ group_id: string }>();

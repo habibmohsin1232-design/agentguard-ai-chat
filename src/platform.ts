@@ -934,6 +934,7 @@ async function memberMutation(request: Request, env: Env, orgId: string, targetI
 		const removed = await env.DB.batch([
 			env.DB.prepare("DELETE FROM organization_members WHERE organization_id = ? AND user_id = ? AND role != 'owner'").bind(orgId, targetId),
 			env.DB.prepare("DELETE FROM chat_conversations WHERE organization_id = ? AND user_id = ?").bind(orgId, targetId),
+			env.DB.prepare("DELETE FROM scim_group_members WHERE organization_id = ? AND user_id = ?").bind(orgId, targetId),
 			env.DB.prepare("UPDATE sessions SET active_org_id = NULL WHERE active_org_id = ? AND user_id = ?").bind(orgId, targetId)
 		]);
 		if ((removed[0]?.meta.changes ?? 0) !== 1) return fail("Member not found", 404);
@@ -1001,6 +1002,7 @@ async function deleteOrganization(request: Request, env: Env, orgId: string, act
 		env.DB.prepare("DELETE FROM assessments WHERE organization_id = ?").bind(orgId),
 		env.DB.prepare("DELETE FROM chat_conversations WHERE organization_id = ?").bind(orgId),
 		env.DB.prepare("DELETE FROM organization_members WHERE organization_id = ?").bind(orgId),
+		env.DB.prepare("DELETE FROM scim_tokens WHERE organization_id = ?").bind(orgId),
 		env.DB.prepare("UPDATE sessions SET active_org_id = NULL WHERE active_org_id = ?").bind(orgId),
 		env.DB.prepare("DELETE FROM organizations WHERE id = ?").bind(orgId),
 		env.DB.prepare("INSERT INTO audit_logs (id, organization_id, actor_user_id, event_type, metadata_json, created_at) VALUES (?, ?, ?, 'organization.deleted', '{}', ?)").bind(deletedEventId, orgId, actor.user.id, now),

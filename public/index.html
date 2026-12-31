@@ -265,6 +265,11 @@
           <p id="scim-message" class="notice" role="status"></p>
           <div id="scim-token-created" class="list" hidden></div>
           <div id="scim-token-list" class="list"></div>
+          <h3>SCIM group role mappings</h3>
+          <p class="muted">Map SCIM groups to organization roles. Mappings grant admin, analyst, or viewer only; the organization owner is never changed. Removing a mapping reapplies the SCIM base role to affected members.</p>
+          <div class="row"><button id="scim-groups-refresh" class="secondary fixed" type="button">Refresh groups</button></div>
+          <p id="scim-groups-message" class="notice" role="status"></p>
+          <div id="scim-groups-list" class="list"><p class="muted">Select an organization to load SCIM groups.</p></div>
         </section>
         <section id="siem-section" class="card full">
           <h2>SIEM webhook and security event outbox</h2>
