@@ -2502,7 +2502,7 @@ export async function handlePlatformRequest(request: Request, env: Env, context?
 		if (pathname === "/api/reset-password" && request.method === "POST") return resetPassword(request, env, context);
 		if (pathname === "/api/invitations/accept" && request.method === "POST") return acceptInvitation(request, env);
 		if (pathname === "/api/session" && request.method === "GET") return sessionInfo(request, env);
-		if (pathname === "/api/monitoring/ingest" && request.method === "POST") return ingestMonitoringObservation(request, env);
+		if (pathname === "/api/monitoring/ingest" && request.method === "POST") return ingestMonitoringObservation(request, env, context);
 	if (pathname === "/api/billing/stripe/webhook" && request.method === "POST") return stripeWebhook(request, env);
 		if (pathname === "/api/account/mfa" && request.method === "GET") {
 			const session = await requireSession(request, env);

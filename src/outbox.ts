@@ -16,6 +16,7 @@ export interface OutboxRow {
 	locked_until: number | null;
 	delivered_at: number | null;
 	delivery_note: string | null;
+	audit_metadata_json?: string | null;
 }
 
 export function shouldQueueSecurityEvent(eventType: string): boolean {
@@ -30,8 +31,9 @@ export async function processSecurityOutbox(
 	const limit = Math.min(Math.max(options.limit ?? 20, 1), 100);
 	const summary = { processed: 0, delivered: 0, skipped: 0, retried: 0, deadLettered: 0 };
 	const rows = await env.DB.prepare(
-		"SELECT id, organization_id, actor_user_id, event_type, created_at, available_at, attempts, max_attempts, status, last_error, locked_until, delivered_at, delivery_note " +
-		"FROM security_event_outbox WHERE status = 'pending' AND available_at <= ? AND (locked_until IS NULL OR locked_until <= ?) ORDER BY created_at ASC LIMIT ?"
+		"SELECT o.id, o.organization_id, o.actor_user_id, o.event_type, o.created_at, o.available_at, o.attempts, o.max_attempts, o.status, o.last_error, o.locked_until, o.delivered_at, o.delivery_note, a.metadata_json AS audit_metadata_json " +
+		"FROM security_event_outbox o LEFT JOIN audit_logs a ON a.id = o.id " +
+		"WHERE o.status = 'pending' AND o.available_at <= ? AND (o.locked_until IS NULL OR o.locked_until <= ?) ORDER BY o.created_at ASC LIMIT ?"
 	).bind(now, now, limit).all<OutboxRow>();
 	for (const row of rows.results) {
 		const claim = await env.DB.prepare(

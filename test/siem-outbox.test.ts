@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { handlePlatformRequest } from "../src/platform";
-import { configuredSiemWebhook, deliverSiemWebhook, redactSecrets } from "../src/siem";
+import { buildSiemEvent, configuredSiemWebhook, deliverSiemWebhook, redactSecrets } from "../src/siem";
+import { recordAuditEvent } from "../src/audit";
 import { processSecurityOutbox, shouldQueueSecurityEvent } from "../src/outbox";
 import { hmacSha256Hex } from "../src/security";
 import { apiRequest, createTestEnv, seedMembership, seedOrganization, seedSession, seedUser } from "./helpers/platform";
@@ -89,6 +90,47 @@ describe("SIEM URL safety, redirects, signatures, and redaction", () => {
 		expect(shouldQueueSecurityEvent("monitoring.incident_opened")).toBe(true);
 		expect(shouldQueueSecurityEvent("organization.created")).toBe(true);
 		expect(shouldQueueSecurityEvent("assessment.created")).toBe(false);
+	});
+
+	it("preserves the monitoring incident severity in SIEM events", async () => {
+		for (const severity of ["high", "medium", "low"] as const) {
+			const event = buildSiemEvent({
+				id: `evt-${severity}`,
+				organization_id: "org-1",
+				event_type: "monitoring.incident_opened",
+				created_at: 1_800_000_000,
+				audit_metadata_json: JSON.stringify({ incident_id: "inc-1", severity })
+			});
+			expect(event.severity).toBe(severity);
+		}
+		expect(buildSiemEvent({
+			id: "evt-fallback",
+			organization_id: "org-1",
+			event_type: "monitoring.observation_ingested",
+			created_at: 1_800_000_000
+		}).severity).toBe("info");
+
+		const { test, org, ownerSession } = await setup();
+		const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
+		vi.stubGlobal("fetch", fetchMock);
+		try {
+			const configured = await handlePlatformRequest(apiRequest(`/api/orgs/${org.id}/siem`, {
+				session: ownerSession,
+				method: "PUT",
+				body: { url: SIEM_URL, secret: SIEM_SECRET, subscribedEvents: ["monitoring.incident_opened"], enabled: true }
+			}), test.env, test.ctx as never);
+			expect(configured.status).toBe(200);
+			test.db.execute("DELETE FROM security_event_outbox WHERE organization_id = ?", org.id);
+			await recordAuditEvent(test.env, org.id, null, "monitoring.incident_opened", { incident_id: "inc-high", asset_id: "asset-1", severity: "high" });
+			const outboxRow = test.db.query<{ created_at: number }>("SELECT created_at FROM security_event_outbox WHERE organization_id = ? AND event_type = 'monitoring.incident_opened'", org.id)[0];
+			const summary = await processSecurityOutbox(test.env, { now: outboxRow.created_at, limit: 20 });
+			expect(summary).toMatchObject({ processed: 1, delivered: 1 });
+			const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+			const payload = JSON.parse(String(init.body)) as Record<string, unknown>;
+			expect(payload).toMatchObject({ event: "monitoring.incident_opened", organizationId: org.id, severity: "high" });
+		} finally {
+			test.cleanup();
+		}
 	});
 
 	it("delivers signed HTTPS webhooks with redirects disabled and reports delivery errors", async () => {

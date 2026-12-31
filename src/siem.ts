@@ -5,12 +5,31 @@ import { decryptSecret, hmacSha256Hex, validEncryptionKey } from "./security";
 const PRIVATE_HOST_SUFFIXES = [".localhost", ".local", ".internal", ".home.arpa"];
 const SECRET_KEYS = /(secret|token|password|authorization|api[_-]?key|credential|cookie|session)/i;
 
+export type SiemEventSeverity = "info" | "low" | "medium" | "warning" | "high" | "critical";
+
 export interface SiemEventPayload {
 	id: string;
 	event: string;
-	severity: "info" | "warning" | "critical";
+	severity: SiemEventSeverity;
 	occurredAt: number;
 	organizationId: string | null;
+}
+
+const SIEM_EVENT_SEVERITIES = new Set<string>(["info", "low", "medium", "warning", "high", "critical"]);
+
+function normalizeSiemSeverity(value: unknown): SiemEventSeverity | null {
+	return typeof value === "string" && SIEM_EVENT_SEVERITIES.has(value) ? value as SiemEventSeverity : null;
+}
+
+function metadataJsonSeverity(value: string | null | undefined): SiemEventSeverity | null {
+	if (!value) return null;
+	try {
+		const parsed: unknown = JSON.parse(value);
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+		return normalizeSiemSeverity((parsed as Record<string, unknown>).severity);
+	} catch {
+		return null;
+	}
 }
 
 /**
@@ -81,9 +100,19 @@ export function buildSiemEvent(row: {
 	organization_id: string | null;
 	event_type: string;
 	created_at: number;
+	severity?: string | null;
+	metadata?: Record<string, unknown> | null;
+	metadata_json?: string | null;
+	audit_metadata_json?: string | null;
 }): SiemEventPayload {
 	const alert = buildSecurityAlert(row.event_type, row.created_at);
-	const severity = alert?.severity ?? (row.event_type.endsWith(".deleted") || row.event_type.includes("failed") ? "warning" : "info");
+	const metadataSeverity = normalizeSiemSeverity(row.severity)
+		?? normalizeSiemSeverity(row.metadata?.severity)
+		?? metadataJsonSeverity(row.metadata_json)
+		?? metadataJsonSeverity(row.audit_metadata_json);
+	const severity = metadataSeverity
+		?? alert?.severity
+		?? (row.event_type.endsWith(".deleted") || row.event_type.includes("failed") ? "warning" : "info");
 	return redactSecrets({
 		id: row.id,
 		event: row.event_type,

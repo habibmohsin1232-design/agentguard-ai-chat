@@ -2,6 +2,7 @@ import type { Env, SessionContext } from "./types";
 import { asString, fail, isRecord, json, nowSeconds, readJsonBody, type JsonRecord } from "./http";
 import { randomToken, sha256 } from "./security";
 import { recordAuditEvent } from "./audit";
+import { dispatchSecurityAlert } from "./alerts";
 import { assessAgentConfig } from "./assessment";
 import { runAiSecurityAssessment } from "./ai";
 import { redactSecrets } from "./siem";
@@ -234,14 +235,17 @@ export async function runScheduledMonitoring(env: Env, now = nowSeconds()): Prom
 				).bind(now, organization.id, cutoff).run();
 				const markedUnknown = updated.meta.changes ?? 0;
 				result.assetsMarkedUnknown += markedUnknown;
-				if (markedUnknown > 0) {
-					await recordAuditEvent(env, organization.id, null, "monitoring.scheduled_check_completed", {
-						bucket_start: bucketStart,
-						assets_checked: assetsChecked,
-						assets_marked_unknown: markedUnknown,
-						stale_after_seconds: STALE_ASSET_SECONDS
-					}, { createdAt: now, queueOutbox: false });
-				}
+				await recordAuditEvent(env, organization.id, null, "monitoring.scheduled_check_completed", {
+					bucket_start: bucketStart,
+					assets_checked: assetsChecked,
+					assets_marked_unknown: markedUnknown,
+					stale_after_seconds: STALE_ASSET_SECONDS
+				}, {
+					createdAt: now,
+					queueOutbox: false,
+					eventId: `monitoring-scheduled:${organization.id}:${bucketStart}:completed`,
+					idempotent: true
+				});
 			} catch (error) {
 				result.failedOrganizations += 1;
 				console.error(JSON.stringify({
@@ -253,7 +257,12 @@ export async function runScheduledMonitoring(env: Env, now = nowSeconds()): Prom
 					await recordAuditEvent(env, organization.id, null, "monitoring.scheduled_check_failed", {
 						bucket_start: bucketStart,
 						error_name: error instanceof Error ? error.name : "UnknownError"
-					}, { createdAt: now, queueOutbox: false });
+					}, {
+						createdAt: now,
+						queueOutbox: false,
+						eventId: `monitoring-scheduled:${organization.id}:${bucketStart}:failed`,
+						idempotent: true
+					});
 				} catch {
 					// The database may be unavailable; the structured log above is the fallback.
 				}
@@ -598,7 +607,7 @@ function severityRank(severity: string | null | undefined): number {
 	return severity === "high" ? 3 : severity === "medium" ? 2 : severity === "low" ? 1 : 0;
 }
 
-export async function ingestMonitoringObservation(request: Request, env: Env): Promise<Response> {
+export async function ingestMonitoringObservation(request: Request, env: Env, context?: ExecutionContext): Promise<Response> {
 	const asset = await authenticateMonitoringIngest(request, env);
 	if (!asset) return fail("Invalid monitoring ingest credential", 401);
 	try {
@@ -751,6 +760,7 @@ export async function ingestMonitoringObservation(request: Request, env: Env): P
 			rule_id: dedupeKey,
 			severity: finding.severity
 		});
+		await dispatchSecurityAlert(env, context, "monitoring.incident_opened");
 		incidentResults.push({ id: incidentId, dedupe_key: dedupeKey, status: "open", severity: finding.severity, action: "opened" });
 	}
 
@@ -803,6 +813,7 @@ export async function ingestMonitoringObservation(request: Request, env: Env): P
 			severity: findingSeverity,
 			source: "ai"
 		});
+		await dispatchSecurityAlert(env, context, "monitoring.incident_opened");
 		incidentResults.push({ id: incidentId, dedupe_key: dedupeKey, status: "open", severity: findingSeverity, action: "opened" });
 	}
 
@@ -851,6 +862,7 @@ export async function ingestMonitoringObservation(request: Request, env: Env): P
 					rule_id: dedupeKey,
 					severity: regressionSeverity
 				});
+				await dispatchSecurityAlert(env, context, "monitoring.incident_opened");
 				incidentResults.push({ id: incidentId, dedupe_key: dedupeKey, status: "open", severity: regressionSeverity, action: "opened" });
 			}
 		}

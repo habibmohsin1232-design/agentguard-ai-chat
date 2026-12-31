@@ -58,6 +58,10 @@ const ALERT_EVENTS: Record<string, { severity: SecurityAlertSeverity; summary: s
 	"account.deleted": {
 		severity: "critical",
 		summary: "A user account was deleted."
+	},
+	"monitoring.incident_opened": {
+		severity: "warning",
+		summary: "A monitoring incident was opened."
 	}
 };
 
