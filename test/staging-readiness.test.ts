@@ -111,7 +111,8 @@ describe("staging readiness configuration checks", () => {
 			"0005_monitoring.sql",
 			"0006_enterprise_identity_contracts.sql",
 			"0007_admin_chat_audit_billing.sql",
-			"0008_organization_mfa_enforcement.sql"
+			"0008_organization_mfa_enforcement.sql",
+			"0009_scim_group_role_mappings.sql"
 		]);
 		const serialized = JSON.stringify(report);
 		for (const secret of [
@@ -176,10 +177,10 @@ describe("staging readiness configuration checks", () => {
 		}
 		const pendingCheck = checkMigrationFiles({ migrationsDirectory: join(process.cwd(), "migrations"), config: {}, localDbPath });
 		expect(pendingCheck.blockers).toContain("LOCAL_MIGRATIONS_PENDING");
-		expect(pendingCheck.details.local_missing).toEqual(["0003_operations.sql", "0004_enterprise.sql", "0005_monitoring.sql", "0006_enterprise_identity_contracts.sql", "0007_admin_chat_audit_billing.sql", "0008_organization_mfa_enforcement.sql"]);
+		expect(pendingCheck.details.local_missing).toEqual(["0003_operations.sql", "0004_enterprise.sql", "0005_monitoring.sql", "0006_enterprise_identity_contracts.sql", "0007_admin_chat_audit_billing.sql", "0008_organization_mfa_enforcement.sql", "0009_scim_group_role_mappings.sql"]);
 		const appliedDb = new DatabaseSync(localDbPath);
 		try {
-			for (const name of ["0003_operations.sql", "0004_enterprise.sql", "0005_monitoring.sql", "0006_enterprise_identity_contracts.sql", "0007_admin_chat_audit_billing.sql", "0008_organization_mfa_enforcement.sql"]) {
+			for (const name of ["0003_operations.sql", "0004_enterprise.sql", "0005_monitoring.sql", "0006_enterprise_identity_contracts.sql", "0007_admin_chat_audit_billing.sql", "0008_organization_mfa_enforcement.sql", "0009_scim_group_role_mappings.sql"]) {
 				appliedDb.prepare("INSERT INTO d1_migrations (name) VALUES (?)").run(name);
 			}
 		} finally {

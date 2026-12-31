@@ -53,7 +53,7 @@ import {
 	updateMonitoringAsset,
 	updateMonitoringConfig
 } from "./monitoring";
-import { createScimToken, handleScimRequest, listScimTokens, revokeScimToken } from "./scim";
+import { createScimToken, handleScimRequest, listScimGroupsForOrg, listScimTokens, removeScimGroupRoleMapping, revokeScimToken, setScimGroupRoleMapping } from "./scim";
 import {
 	can,
 	configuredAppOrigin,
@@ -2094,6 +2094,22 @@ async function organizationRoute(request: Request, env: Env, url: URL, parts: st
 		const input = await bodyJson(request);
 		if (input instanceof Response) return input;
 		return revokeScimToken(env, orgId, parts[4], auth.session.user.id, input);
+	}
+	if (endpoint === "scim-groups" && parts.length === 4) {
+		const auth = await requireRole(env, request, orgId, "org:manage");
+		if (auth instanceof Response) return auth;
+		if (request.method === "GET") return listScimGroupsForOrg(env, orgId);
+		return fail("Method not allowed", 405);
+	}
+	if (endpoint === "scim-groups" && parts.length === 6 && parts[5] === "role-mapping") {
+		const auth = await requireRole(env, request, orgId, "org:manage");
+		if (auth instanceof Response) return auth;
+		if (auth.session.viaApiKey) return fail("API keys cannot manage SCIM role mappings", 403);
+		const step = requireStepUp(auth.session);
+		if (step) return step;
+		if (request.method === "PUT") return setScimGroupRoleMapping(request, env, orgId, parts[4], auth.session.user.id);
+		if (request.method === "DELETE") return removeScimGroupRoleMapping(request, env, orgId, parts[4], auth.session.user.id);
+		return fail("Method not allowed", 405);
 	}
 	if (endpoint === "sso" && parts.length === 4) {
 		const auth = await requireRole(env, request, orgId, "org:manage");

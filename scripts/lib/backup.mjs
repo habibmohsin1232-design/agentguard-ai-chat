@@ -66,11 +66,15 @@ const ENTERPRISE_IDENTITY_CONTRACT_TABLES = [
 const ADMIN_CHAT_AUDIT_BILLING_TABLES = [
 	"billing_webhook_events"
 ];
+const SCIM_GROUP_ROLE_MAPPING_TABLES = [
+	"scim_group_role_mappings"
+];
 const REQUIRED_TABLES = [...CORE_TABLES, ...ENTERPRISE_TABLES];
 const VERSION_5_TABLES = [...REQUIRED_TABLES, ...MONITORING_TABLES];
 const VERSION_6_TABLES = [...VERSION_5_TABLES, ...ENTERPRISE_IDENTITY_CONTRACT_TABLES];
 const VERSION_7_TABLES = [...VERSION_6_TABLES, ...ADMIN_CHAT_AUDIT_BILLING_TABLES];
-const RECOGNIZED_TABLES = new Set(VERSION_7_TABLES);
+const VERSION_8_TABLES = [...VERSION_7_TABLES, ...SCIM_GROUP_ROLE_MAPPING_TABLES];
+const RECOGNIZED_TABLES = new Set(VERSION_8_TABLES);
 
 function assertLocalPath(value, label) {
 	if (typeof value !== "string" || !value.trim()) throw new Error(`${label} path is required`);
@@ -88,6 +92,7 @@ function sha256File(path) {
 
 function schemaVersionForTables(tables) {
 	if (!Array.isArray(tables) || tables.some(table => !RECOGNIZED_TABLES.has(table))) return 0;
+	if (SCIM_GROUP_ROLE_MAPPING_TABLES.every(table => tables.includes(table))) return 8;
 	if (ADMIN_CHAT_AUDIT_BILLING_TABLES.every(table => tables.includes(table))) return 7;
 	if (ENTERPRISE_IDENTITY_CONTRACT_TABLES.every(table => tables.includes(table))) return 6;
 	if (MONITORING_TABLES.every(table => tables.includes(table))) return 5;
@@ -112,6 +117,7 @@ function assertRecognizedTables(tables, label) {
 }
 
 function allowedTablesForVersion(version) {
+	if (version === 8) return VERSION_8_TABLES;
 	if (version === 7) return VERSION_7_TABLES;
 	if (version === 6) return VERSION_7_TABLES;
 	if (version === 5) return VERSION_5_TABLES;
@@ -123,6 +129,7 @@ function allowedTablesForVersion(version) {
 }
 
 function requiredTablesForVersion(version) {
+	if (version === 8) return VERSION_8_TABLES;
 	if (version === 7) return VERSION_7_TABLES;
 	if (version === 6) return VERSION_6_TABLES;
 	if (version === 5) return VERSION_5_TABLES;
@@ -264,7 +271,7 @@ function validateManifestShape(manifest) {
 	if (typeof manifest.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(manifest.sha256)) throw new Error("Backup manifest checksum is invalid");
 	if (manifest.integrity !== "ok") throw new Error("Backup manifest integrity status is invalid");
 	if (manifest.foreignKeyViolations !== 0) throw new Error("Backup manifest reports foreign-key violations");
-	if (!Number.isInteger(manifest.schemaVersion) || manifest.schemaVersion < 1 || manifest.schemaVersion > 7) throw new Error("Backup manifest schema version is invalid");
+	if (!Number.isInteger(manifest.schemaVersion) || manifest.schemaVersion < 1 || manifest.schemaVersion > 8) throw new Error("Backup manifest schema version is invalid");
 	if (!Array.isArray(manifest.tables) || !manifest.tables.every(table => typeof table === "string")) throw new Error("Backup manifest table list is invalid");
 	if (new Set(manifest.tables).size !== manifest.tables.length) throw new Error("Backup manifest table list is invalid");
 	assertRecognizedTables(manifest.tables, "Backup manifest");

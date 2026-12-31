@@ -121,6 +121,7 @@ interface ScimUserRow {
 	user_name: string;
 	created_at: number;
 	updated_at: number;
+	base_role: string | null;
 	email: string;
 	display_name: string;
 	role: string | null;
@@ -128,10 +129,156 @@ interface ScimUserRow {
 
 async function loadScimUser(env: Env, orgId: string, userId: string): Promise<ScimUserRow | null> {
 	return env.DB.prepare(
-		"SELECT s.organization_id, s.user_id, s.external_id, s.user_name, s.created_at, s.updated_at, u.email, u.display_name, m.role " +
+		"SELECT s.organization_id, s.user_id, s.external_id, s.user_name, s.base_role, s.created_at, s.updated_at, u.email, u.display_name, m.role " +
 		"FROM scim_identities s JOIN users u ON u.id = s.user_id LEFT JOIN organization_members m ON m.organization_id = s.organization_id AND m.user_id = s.user_id " +
 		"WHERE s.organization_id = ? AND s.user_id = ?"
 	).bind(orgId, userId).first<ScimUserRow>();
+}
+
+export const SCIM_MAPPED_ROLES = ["admin", "analyst", "viewer"] as const;
+export type ScimMappedRole = typeof SCIM_MAPPED_ROLES[number];
+const SCIM_ROLE_RANK: Record<ScimMappedRole, number> = { viewer: 1, analyst: 2, admin: 3 };
+
+function isScimMappedRole(value: unknown): value is ScimMappedRole {
+	return typeof value === "string" && (SCIM_MAPPED_ROLES as readonly string[]).includes(value);
+}
+
+function highestScimRole(roles: readonly ScimMappedRole[]): ScimMappedRole | null {
+	let result: ScimMappedRole | null = null;
+	for (const role of roles) {
+		if (!result || SCIM_ROLE_RANK[role] > SCIM_ROLE_RANK[result]) result = role;
+	}
+	return result;
+}
+
+/**
+ * Recomputes organization membership roles for SCIM-managed users from their
+ * mapped SCIM groups. Owners are never changed. When a user has no mapped
+ * group, the SCIM provisioning base role is applied instead.
+ */
+async function syncScimGroupRoles(
+	env: Env,
+	orgId: string,
+	userIds: Iterable<string>,
+	now: number,
+	source: string,
+	actorId: string | null = null
+): Promise<Array<{ user_id: string; previous_role: string; role: ScimMappedRole }>> {
+	const unique = [...new Set(userIds)].filter(id => typeof id === "string" && id.length > 0 && id.length <= 100).slice(0, 1000);
+	const changes: Array<{ user_id: string; previous_role: string; role: ScimMappedRole }> = [];
+	for (const userId of unique) {
+		const membership = await env.DB.prepare(
+			"SELECT role FROM organization_members WHERE organization_id = ? AND user_id = ?"
+		).bind(orgId, userId).first<{ role: string }>();
+		if (!membership || membership.role === "owner") continue;
+		const mapped = await env.DB.prepare(
+			"SELECT m.role FROM scim_group_members g JOIN scim_group_role_mappings m ON m.organization_id = g.organization_id AND m.group_id = g.group_id " +
+			"WHERE g.organization_id = ? AND g.user_id = ?"
+		).bind(orgId, userId).all<{ role: string }>();
+		const mappedRoles = mapped.results.map(row => row.role).filter(isScimMappedRole);
+		let effective = highestScimRole(mappedRoles);
+		if (!effective) {
+			const identity = await env.DB.prepare(
+				"SELECT base_role FROM scim_identities WHERE organization_id = ? AND user_id = ?"
+			).bind(orgId, userId).first<{ base_role: string | null }>();
+			if (identity?.base_role === "analyst" || identity?.base_role === "viewer") effective = identity.base_role;
+		}
+		if (!effective || effective === membership.role) continue;
+		const update = await env.DB.prepare(
+			"UPDATE organization_members SET role = ? WHERE organization_id = ? AND user_id = ? AND role = ? AND role != 'owner'"
+		).bind(effective, orgId, userId, membership.role).run();
+		if ((update.meta.changes ?? 0) !== 1) continue;
+		changes.push({ user_id: userId, previous_role: membership.role, role: effective });
+		await recordAuditEvent(env, orgId, actorId, "scim.member_role_synced", {
+			user_id: userId,
+			previous_role: membership.role,
+			role: effective,
+			source
+		}, { createdAt: now });
+	}
+	return changes;
+}
+
+async function scimGroupMemberIds(env: Env, orgId: string, groupId: string): Promise<string[]> {
+	const rows = await env.DB.prepare(
+		"SELECT user_id FROM scim_group_members WHERE organization_id = ? AND group_id = ?"
+	).bind(orgId, groupId).all<{ user_id: string }>();
+	return rows.results.map(row => row.user_id);
+}
+
+export async function listScimGroupsForOrg(env: Env, orgId: string): Promise<Response> {
+	const groups = await env.DB.prepare(
+		"SELECT g.group_id, g.external_id, g.display_name, g.created_at, g.updated_at, r.role AS mapped_role " +
+		"FROM scim_groups g LEFT JOIN scim_group_role_mappings r ON r.organization_id = g.organization_id AND r.group_id = g.group_id " +
+		"WHERE g.organization_id = ? ORDER BY g.display_name ASC, g.group_id ASC LIMIT 500"
+	).bind(orgId).all<{ group_id: string; external_id: string | null; display_name: string; created_at: number; updated_at: number; mapped_role: string | null }>();
+	const memberCounts = await env.DB.prepare(
+		"SELECT group_id, COUNT(*) AS count FROM scim_group_members WHERE organization_id = ? GROUP BY group_id"
+	).bind(orgId).all<{ group_id: string; count: number }>();
+	const countByGroup = new Map(memberCounts.results.map(row => [row.group_id, Number(row.count)]));
+	return json({
+		groups: groups.results.map(group => ({
+			group_id: group.group_id,
+			external_id: group.external_id,
+			display_name: group.display_name,
+			member_count: countByGroup.get(group.group_id) ?? 0,
+			role: group.mapped_role,
+			created_at: group.created_at,
+			updated_at: group.updated_at
+		})),
+		assignableRoles: SCIM_MAPPED_ROLES
+	});
+}
+
+export async function setScimGroupRoleMapping(request: Request, env: Env, orgId: string, groupId: string, actorId: string): Promise<Response> {
+	const input = await readJsonBody(request);
+	if (input instanceof Response) return input;
+	if (!groupId || groupId.length > 100) return fail("SCIM group not found", 404);
+	const role = input.role;
+	if (!isScimMappedRole(role)) return fail("role must be admin, analyst, or viewer", 400);
+	const group = await env.DB.prepare(
+		"SELECT group_id FROM scim_groups WHERE organization_id = ? AND group_id = ?"
+	).bind(orgId, groupId).first<{ group_id: string }>();
+	if (!group) return fail("SCIM group not found", 404);
+	const now = nowSeconds();
+	const existing = await env.DB.prepare(
+		"SELECT role FROM scim_group_role_mappings WHERE organization_id = ? AND group_id = ?"
+	).bind(orgId, groupId).first<{ role: string }>();
+	if (existing) {
+		await env.DB.prepare(
+			"UPDATE scim_group_role_mappings SET role = ?, updated_at = ? WHERE organization_id = ? AND group_id = ?"
+		).bind(role, now, orgId, groupId).run();
+	} else {
+		await env.DB.prepare(
+			"INSERT INTO scim_group_role_mappings (organization_id, group_id, role, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)"
+		).bind(orgId, groupId, role, actorId, now, now).run();
+	}
+	await recordAuditEvent(env, orgId, actorId, existing ? "scim.group_role_updated" : "scim.group_role_mapped", {
+		group_id: groupId,
+		role,
+		...(existing ? { previous_role: existing.role } : {})
+	});
+	const memberIds = await scimGroupMemberIds(env, orgId, groupId);
+	const changes = await syncScimGroupRoles(env, orgId, memberIds, now, existing ? "mapping_updated" : "mapping_created", actorId);
+	return json({ group_id: groupId, role, created: !existing, updated: Boolean(existing), member_count: memberIds.length, role_changes: changes.length });
+}
+
+export async function removeScimGroupRoleMapping(request: Request, env: Env, orgId: string, groupId: string, actorId: string): Promise<Response> {
+	const input = await readJsonBody(request);
+	if (input instanceof Response) return input;
+	if (!groupId || groupId.length > 100) return fail("SCIM group role mapping not found", 404);
+	if (input.confirm !== true) return fail("Confirmation is required", 400);
+	const existing = await env.DB.prepare(
+		"SELECT role FROM scim_group_role_mappings WHERE organization_id = ? AND group_id = ?"
+	).bind(orgId, groupId).first<{ role: string }>();
+	if (!existing) return fail("SCIM group role mapping not found", 404);
+	await env.DB.prepare(
+		"DELETE FROM scim_group_role_mappings WHERE organization_id = ? AND group_id = ?"
+	).bind(orgId, groupId).run();
+	await recordAuditEvent(env, orgId, actorId, "scim.group_role_unmapped", { group_id: groupId, previous_role: existing.role });
+	const memberIds = await scimGroupMemberIds(env, orgId, groupId);
+	const changes = await syncScimGroupRoles(env, orgId, memberIds, nowSeconds(), "mapping_deleted", actorId);
+	return json({ ok: true, group_id: groupId, member_count: memberIds.length, role_changes: changes.length });
 }
 
 function scimUserResource(row: ScimUserRow, baseUrl: string) {
@@ -304,6 +451,7 @@ async function handleScimGroupRequest(request: Request, env: Env, orgId: string,
 		const loaded = await loadScimGroup(env, orgId, groupId);
 		if (!loaded) return scimError("Unable to load group", 500);
 		await recordAuditEvent(env, orgId, null, "scim.group_created", { group_id: groupId, member_count: members.length });
+		if (members.length) await syncScimGroupRoles(env, orgId, members, now, "group_created");
 		return scimJson(scimGroupResource(loaded.group, loaded.members, baseUrl), 201, { Location: `${baseUrl}/Groups/${encodeURIComponent(groupId)}` });
 	}
 
@@ -313,9 +461,11 @@ async function handleScimGroupRequest(request: Request, env: Env, orgId: string,
 	if (request.method === "GET") return scimJson(scimGroupResource(current.group, current.members, baseUrl));
 
 	if (request.method === "DELETE") {
+		const previousMemberIds = current.members.map(member => member.user_id);
 		const result = await env.DB.prepare("DELETE FROM scim_groups WHERE organization_id = ? AND group_id = ?").bind(orgId, resourceId).run();
 		if ((result.meta.changes ?? 0) !== 1) return scimError("Group not found", 404);
 		await recordAuditEvent(env, orgId, null, "scim.group_deleted", { group_id: resourceId });
+		if (previousMemberIds.length) await syncScimGroupRoles(env, orgId, previousMemberIds, nowSeconds(), "group_deleted");
 		return new Response(null, { status: 204 });
 	}
 
@@ -326,6 +476,7 @@ async function handleScimGroupRequest(request: Request, env: Env, orgId: string,
 		let displayName = current.group.display_name;
 		let externalId = current.group.external_id;
 		let memberIds = current.members.map(member => member.user_id);
+		const previousMemberIds = [...memberIds];
 		let membersChanged = false;
 		if (request.method === "PUT") {
 			externalId = input.externalId === undefined || input.externalId === null || input.externalId === "" ? null : asString(input.externalId, 255);
@@ -411,6 +562,7 @@ async function handleScimGroupRequest(request: Request, env: Env, orgId: string,
 		const updated = await loadScimGroup(env, orgId, resourceId);
 		if (!updated) return scimError("Group not found", 404);
 		await recordAuditEvent(env, orgId, null, "scim.group_updated", { group_id: resourceId, member_count: updated.members.length });
+		if (membersChanged) await syncScimGroupRoles(env, orgId, [...previousMemberIds, ...memberIds], now, "group_updated");
 		return scimJson(scimGroupResource(updated.group, updated.members, baseUrl));
 	}
 	return scimError("Method not allowed", 405);
@@ -572,7 +724,7 @@ export async function handleScimRequest(request: Request, env: Env, pathname: st
 				await env.DB.batch([
 					env.DB.prepare("UPDATE users SET disabled_at = NULL WHERE id = ?").bind(userId),
 					env.DB.prepare("INSERT INTO organization_members (organization_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)").bind(orgId, userId, auth.role, now),
-					env.DB.prepare("INSERT INTO scim_identities (organization_id, user_id, external_id, user_name, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)").bind(orgId, userId, externalId, rawEmail, now, now)
+					env.DB.prepare("INSERT INTO scim_identities (organization_id, user_id, external_id, user_name, base_role, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(orgId, userId, externalId, rawEmail, auth.role, now, now)
 				]);
 			} catch {
 				return scimError("Enterprise plan seat limit reached or contract is not active", 403, "mutability");
@@ -587,7 +739,7 @@ export async function handleScimRequest(request: Request, env: Env, pathname: st
 				await env.DB.batch([
 					env.DB.prepare("INSERT INTO users (id, email, display_name, password_hash, created_at) VALUES (?, ?, ?, ?, ?)").bind(userId, rawEmail, displayName, passwordHash, now),
 					env.DB.prepare("INSERT INTO organization_members (organization_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)").bind(orgId, userId, auth.role, now),
-					env.DB.prepare("INSERT INTO scim_identities (organization_id, user_id, external_id, user_name, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)").bind(orgId, userId, externalId, rawEmail, now, now)
+					env.DB.prepare("INSERT INTO scim_identities (organization_id, user_id, external_id, user_name, base_role, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(orgId, userId, externalId, rawEmail, auth.role, now, now)
 				]);
 			} catch {
 				return scimError("Enterprise plan seat limit reached or contract is not active", 403, "mutability");
@@ -707,7 +859,8 @@ export async function handleScimRequest(request: Request, env: Env, pathname: st
 		if (active && !current.role) {
 			const blocked = await entitlementError(env, orgId, "seats");
 			if (blocked) return scimError("Enterprise plan seat limit reached or contract is not active", 403, "mutability");
-			statements.push(env.DB.prepare("INSERT OR IGNORE INTO organization_members (organization_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)").bind(orgId, resourceId, auth.role, now));
+			const baseRole = current.base_role === "analyst" ? "analyst" : "viewer";
+			statements.push(env.DB.prepare("INSERT OR IGNORE INTO organization_members (organization_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)").bind(orgId, resourceId, baseRole, now));
 			statements.push(env.DB.prepare("UPDATE sso_identities SET disabled_at = NULL WHERE organization_id = ? AND user_id = ?").bind(orgId, resourceId));
 		}
 		if (!active) {
@@ -724,6 +877,7 @@ export async function handleScimRequest(request: Request, env: Env, pathname: st
 		} catch {
 			return scimError("Enterprise plan seat limit reached or contract is not active", 403, "mutability");
 		}
+		if (active) await syncScimGroupRoles(env, orgId, [resourceId], now, "user_updated");
 		const updated = await loadScimUser(env, orgId, resourceId);
 		if (!updated) return scimError("User not found", 404);
 		await recordAuditEvent(env, orgId, null, "scim.user_updated", { user_id: resourceId, active });

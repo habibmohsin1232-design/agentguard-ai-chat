@@ -10,7 +10,8 @@ const MIGRATION_0005 = readFileSync("migrations/0005_monitoring.sql", "utf8");
 const MIGRATION_0006 = readFileSync("migrations/0006_enterprise_identity_contracts.sql", "utf8");
 const MIGRATION_0007 = readFileSync("migrations/0007_admin_chat_audit_billing.sql", "utf8");
 const MIGRATION_0008 = readFileSync("migrations/0008_organization_mfa_enforcement.sql", "utf8");
-const ALL_MIGRATIONS = [MIGRATION_0001, MIGRATION_0002, MIGRATION_0003, MIGRATION_0004, MIGRATION_0005, MIGRATION_0006, MIGRATION_0007, MIGRATION_0008];
+const MIGRATION_0009 = readFileSync("migrations/0009_scim_group_role_mappings.sql", "utf8");
+const ALL_MIGRATIONS = [MIGRATION_0001, MIGRATION_0002, MIGRATION_0003, MIGRATION_0004, MIGRATION_0005, MIGRATION_0006, MIGRATION_0007, MIGRATION_0008, MIGRATION_0009];
 
 function createDatabase(apply: string[] = [MIGRATION_0001]) {
 	const db = new DatabaseSync(":memory:");
@@ -571,6 +572,49 @@ describe("migration 0008 organization MFA enforcement", () => {
 			db.prepare("UPDATE organizations SET require_mfa = 1 WHERE id = 'o1'").run();
 			expect(db.prepare("SELECT require_mfa FROM organizations WHERE id = 'o1'").get()).toEqual({ require_mfa: 1 });
 			expect(() => db.prepare("UPDATE organizations SET require_mfa = 2 WHERE id = 'o1'").run()).toThrow();
+			expect(integrity(db)).toBe("ok");
+			expect(foreignKeyViolations(db)).toEqual([]);
+		} finally {
+			db.close();
+		}
+	});
+});
+
+describe("migration 0009 SCIM group role mappings", () => {
+	it("backfills base roles and enforces mapping constraints and tenant cascades", () => {
+		const db = createDatabase(ALL_MIGRATIONS.slice(0, 8));
+		try {
+			seedRealisticData(db);
+			const now = 1_800_000_000;
+			db.prepare("UPDATE organization_members SET role = 'analyst' WHERE organization_id = 'o1' AND user_id = 'u2'").run();
+			db.prepare("INSERT INTO scim_identities (organization_id, user_id, external_id, user_name, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
+				.run("o1", "u2", "ext-backfill", "analyst@example.test", now, now);
+			db.prepare("INSERT INTO scim_identities (organization_id, user_id, external_id, user_name, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
+				.run("o2", "u3", "ext-other", "other-owner@example.test", now, now);
+			db.exec(MIGRATION_0009);
+			db.exec("PRAGMA foreign_keys = ON;");
+			expect(tableNames(db)).toEqual(expect.arrayContaining(["scim_group_role_mappings"]));
+			expect(columnNames(db, "scim_identities")).toEqual(expect.arrayContaining(["base_role"]));
+			expect(db.prepare("SELECT user_id, base_role FROM scim_identities ORDER BY organization_id, user_id").all()).toEqual([
+				{ user_id: "u2", base_role: "analyst" },
+				{ user_id: "u3", base_role: "viewer" }
+			]);
+			expect(() => db.prepare("UPDATE scim_identities SET base_role = 'admin' WHERE organization_id = 'o1' AND user_id = 'u2'").run()).toThrow();
+			expect(() => db.prepare("UPDATE scim_identities SET base_role = 'owner' WHERE organization_id = 'o1' AND user_id = 'u2'").run()).toThrow();
+			db.prepare("INSERT INTO scim_groups (organization_id, group_id, external_id, display_name, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
+				.run("o1", "group-1", "ext-group-1", "Admins", now, now);
+			db.prepare("INSERT INTO scim_groups (organization_id, group_id, external_id, display_name, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
+				.run("o2", "group-2", "ext-group-2", "Admins", now, now);
+			db.prepare("INSERT INTO scim_group_role_mappings (organization_id, group_id, role, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
+				.run("o1", "group-1", "admin", "u1", now, now);
+			expect(() => db.prepare("INSERT INTO scim_group_role_mappings (organization_id, group_id, role, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
+				.run("o1", "group-1", "owner", "u1", now, now)).toThrow();
+			expect(() => db.prepare("INSERT INTO scim_group_role_mappings (organization_id, group_id, role, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
+				.run("o1", "group-2", "admin", "u1", now, now)).toThrow();
+			expect(() => db.prepare("INSERT INTO scim_group_role_mappings (organization_id, group_id, role, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
+				.run("o1", "group-1", "analyst", "u1", now, now)).toThrow();
+			db.prepare("DELETE FROM scim_groups WHERE organization_id = 'o1' AND group_id = 'group-1'").run();
+			expect(db.prepare("SELECT COUNT(*) AS count FROM scim_group_role_mappings WHERE organization_id = 'o1'").get()).toEqual({ count: 0 });
 			expect(integrity(db)).toBe("ok");
 			expect(foreignKeyViolations(db)).toEqual([]);
 		} finally {

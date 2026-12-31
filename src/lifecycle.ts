@@ -244,6 +244,9 @@ export async function exportOrganizationData(env: Env, orgId: string) {
 	const scimGroupMembers = await env.DB.prepare(
 		"SELECT group_id, user_id, created_at FROM scim_group_members WHERE organization_id = ? ORDER BY group_id, user_id"
 	).bind(orgId).all();
+	const scimGroupRoleMappings = await env.DB.prepare(
+		"SELECT group_id, role, created_by, created_at, updated_at FROM scim_group_role_mappings WHERE organization_id = ? ORDER BY group_id"
+	).bind(orgId).all();
 	const contract = await env.DB.prepare(
 		"SELECT contract_reference, plan_code, status, seat_limit, asset_limit, assessment_monthly_limit, observation_monthly_limit, billing_contact_email, billing_notes, effective_from, effective_until, created_at, updated_at FROM organization_contracts WHERE organization_id = ?"
 	).bind(orgId).first();
@@ -265,6 +268,7 @@ export async function exportOrganizationData(env: Env, orgId: string) {
 		siem,
 		scimGroups: scimGroups.results,
 		scimGroupMembers: scimGroupMembers.results,
+		scimGroupRoleMappings: scimGroupRoleMappings.results,
 		contract,
 		usageEvents: usageEvents.results,
 		auditArchives: archives.results,
