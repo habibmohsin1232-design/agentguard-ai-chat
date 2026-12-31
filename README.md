@@ -13,7 +13,7 @@ AgentGuard Global is a Cloudflare Workers platform for read-only AI-agent securi
 - Enterprise API keys with allowlisted scopes, expiry, hashing, rotation, revocation, rate limiting, and audit events.
 - SCIM 2.0 user provisioning (`/scim/v2/:organizationId/Users`) with organization-scoped bearer tokens, hashed storage, pagination, filters, create/read/update/patch/delete, owner protection, bulk operations, and `application/json` or `application/scim+json` request bodies. Re-provisioning a previously deleted SCIM user clears the disabled state.
 - SAML 2.0 SSO with signed assertions, durable request and replay protection, metadata, auto-provisioning, and seat entitlement checks.
-- SCIM 2.0 Groups (`/scim/v2/:organizationId/Groups`) with organization-scoped membership, deprovisioning lifecycle handling, and bulk operations. Owners and admins can map SCIM groups to `admin`, `analyst`, or `viewer` with `PUT|DELETE /api/orgs/:organizationId/scim-groups/:groupId/role-mapping` and list mappings with `GET /api/orgs/:organizationId/scim-groups`. SCIM mappings never grant or change the owner role. Group membership changes apply the highest mapped role, or the SCIM provisioning base role when no mapped group applies.
+- SCIM 2.0 Groups (`/scim/v2/:organizationId/Groups`) with organization-scoped membership, deprovisioning lifecycle handling, and bulk operations. Owners and admins can map SCIM groups to `admin`, `analyst`, or `viewer` with `PUT|DELETE /api/orgs/:organizationId/scim-groups/:groupId/role-mapping` and list mappings with `GET /api/orgs/:organizationId/scim-groups`. SCIM mappings never grant or change the owner role. Group membership changes apply the highest mapped role, or the SCIM provisioning base role when no mapped group applies. Authorized owner manual role changes are protected from later SCIM synchronization until explicitly cleared.
 - Enterprise contracts with enterprise-only plans, external invoicing, seat/asset/assessment/observation limits, effective dates, status controls, and immutable usage metering enforced by database triggers.
 - Durable security-event outbox with scheduled processing, exponential-backoff retries, dead-letter state, manual retry, and discard. Security events recorded directly during registration, organization creation, ownership transfer, organization deletion, and account deletion also create matching outbox rows.
 - SIEM webhook integration with HTTPS-only SSRF protections, encrypted signing secret, HMAC request signatures, secret redaction, and test delivery.
@@ -49,6 +49,7 @@ Production D1 backup, point-in-time restore, live OIDC provider setup, live SIEM
 - `migrations/0007_admin_chat_audit_billing.sql`: organization-controlled chat auditing (disabled by default) and billing webhook idempotency tracking.
 - `migrations/0008_organization_mfa_enforcement.sql`: organization-wide MFA enforcement flag (disabled by default).
 - `migrations/0009_scim_group_role_mappings.sql`: SCIM identity base roles and organization-scoped SCIM group-to-role mappings.
+- `migrations/0010_scim_manual_role_overrides.sql`: manual role override protection for SCIM synchronization.
 
 Do not edit an already-applied migration. Do not apply migrations to a live database without explicit approval.
 
