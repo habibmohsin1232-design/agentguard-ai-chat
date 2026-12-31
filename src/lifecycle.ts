@@ -145,8 +145,8 @@ export async function purgeOrganizationData(env: Env, orgId: string, actorId: st
 
 export async function organizationGovernanceSummary(env: Env, orgId: string) {
 	const organization = await env.DB.prepare(
-		"SELECT id, name, created_at, assessment_retention_days, chat_retention_days, monitoring_retention_days FROM organizations WHERE id = ?"
-	).bind(orgId).first<{ id: string; name: string; created_at: number; assessment_retention_days: number; chat_retention_days: number | null; monitoring_retention_days: number }>();
+		"SELECT id, name, created_at, assessment_retention_days, chat_retention_days, monitoring_retention_days, require_mfa FROM organizations WHERE id = ?"
+	).bind(orgId).first<{ id: string; name: string; created_at: number; assessment_retention_days: number; chat_retention_days: number | null; monitoring_retention_days: number; require_mfa: number }>();
 	if (!organization) return null;
 	const counts = await env.DB.batch([
 		env.DB.prepare("SELECT COUNT(*) AS count FROM organization_members WHERE organization_id = ?").bind(orgId),
@@ -170,6 +170,7 @@ export async function organizationGovernanceSummary(env: Env, orgId: string) {
 	return {
 		organization: {
 			...organization,
+			require_mfa: organization.require_mfa === 1,
 			effective_chat_retention_days: organizationRetention(env, organization).chatDays,
 			effective_monitoring_retention_days: organizationRetention(env, organization).monitoringDays
 		},

@@ -11,7 +11,7 @@ This document separates implemented application behavior from operator and Cloud
 - Security-event outbox with pending/delivered/skipped/dead-letter states, exponential retry backoff, dead-letter retention, manual retry/discard, and manual processing.
 - SIEM webhook delivery with HTTPS-only URL validation, SSRF blocks, encrypted signing secret, HMAC request signatures, secret redaction, test delivery, and no secret logging.
 - Optional AI Gateway with Workers AI fallback.
-- MFA, step-up, OIDC SSO, API keys, SCIM, governance, and dashboard controls.
+- MFA, step-up, organization-wide MFA enforcement, OIDC SSO, API keys, SCIM, governance, and dashboard controls.
 - Local/test backup and restore with mode-0600 files, HMAC manifest, atomic writes, integrity/foreign-key checks, schema validation, and restore verification.
 - Offline staging readiness checks with explicit preview database rejection, exact AI binding checks, cookie/HSTS checks, enterprise secret checks, and migration tracking checks.
 
@@ -77,7 +77,7 @@ The script is static and offline. `ready: true` means all offline checks pass; `
 ## Deployment checklist
 
 1. Create the intended D1 database and set its real ID in `wrangler.jsonc`.
-2. Apply migrations in a controlled environment first, including `0004_enterprise.sql`, `0005_monitoring.sql`, `0006_enterprise_identity_contracts.sql`, and `0007_admin_chat_audit_billing.sql`.
+2. Apply migrations in a controlled environment first, including `0004_enterprise.sql`, `0005_monitoring.sql`, `0006_enterprise_identity_contracts.sql`, `0007_admin_chat_audit_billing.sql`, and `0008_organization_mfa_enforcement.sql`.
 3. Set `APP_ORIGIN` (and matching `PUBLIC_APP_URL` if used), `EMAIL_FROM`, `EMAIL_API_KEY`.
 4. Generate and set `CREDENTIAL_ENCRYPTION_KEY` and `AUDIT_ARCHIVE_HMAC_KEY`.
 5. Configure Workers AI and optionally `AI_GATEWAY_URL` / `AI_GATEWAY_TOKEN`.
@@ -94,4 +94,5 @@ The script is static and offline. `ready: true` means all offline checks pass; `
 - Organization-controlled chat auditing is implemented and disabled by default; access requires an administrator role and a recorded reason.
 - Stripe billing webhooks can be received and verified when configured; manual enterprise invoicing remains supported.
 - Audit logs and archives have no deletion workflow.
+- Organization-wide MFA enforcement blocks organization-scoped routes for interactive password accounts without MFA. Accounts with an active SSO identity are treated as MFA-covered by their identity provider; API keys and monitoring ingest tokens do not use interactive MFA.
 - Local tests and checks do not replace staging verification against Cloudflare services.

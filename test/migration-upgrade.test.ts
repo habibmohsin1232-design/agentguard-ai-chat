@@ -9,7 +9,8 @@ const MIGRATION_0004 = readFileSync("migrations/0004_enterprise.sql", "utf8");
 const MIGRATION_0005 = readFileSync("migrations/0005_monitoring.sql", "utf8");
 const MIGRATION_0006 = readFileSync("migrations/0006_enterprise_identity_contracts.sql", "utf8");
 const MIGRATION_0007 = readFileSync("migrations/0007_admin_chat_audit_billing.sql", "utf8");
-const ALL_MIGRATIONS = [MIGRATION_0001, MIGRATION_0002, MIGRATION_0003, MIGRATION_0004, MIGRATION_0005, MIGRATION_0006, MIGRATION_0007];
+const MIGRATION_0008 = readFileSync("migrations/0008_organization_mfa_enforcement.sql", "utf8");
+const ALL_MIGRATIONS = [MIGRATION_0001, MIGRATION_0002, MIGRATION_0003, MIGRATION_0004, MIGRATION_0005, MIGRATION_0006, MIGRATION_0007, MIGRATION_0008];
 
 function createDatabase(apply: string[] = [MIGRATION_0001]) {
 	const db = new DatabaseSync(":memory:");
@@ -546,6 +547,30 @@ describe("migration 0006 enterprise identity and contracts", () => {
 			expect(() => db.prepare("INSERT INTO monitoring_assets (id, organization_id, name, asset_type, ingest_token_prefix, ingest_token_hash, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
 				.run("asset-3", "o1", "Agent Three", "ai_agent", "prefix3", "hash3", "u1", now, now)).toThrow(/contract_not_active/);
 
+			expect(integrity(db)).toBe("ok");
+			expect(foreignKeyViolations(db)).toEqual([]);
+		} finally {
+			db.close();
+		}
+	});
+});
+
+describe("migration 0008 organization MFA enforcement", () => {
+	it("adds a default-off require_mfa flag without changing existing organization rows", () => {
+		const db = createDatabase();
+		try {
+			seedRealisticData(db);
+			for (const sql of [MIGRATION_0002, MIGRATION_0003, MIGRATION_0004, MIGRATION_0005, MIGRATION_0006, MIGRATION_0007, MIGRATION_0008]) db.exec(sql);
+			db.exec("PRAGMA foreign_keys = ON;");
+			expect(columnNames(db, "organizations")).toEqual(expect.arrayContaining(["require_mfa"]));
+			const organizations = db.prepare("SELECT id, require_mfa FROM organizations ORDER BY id").all();
+			expect(organizations).toEqual([
+				{ id: "o1", require_mfa: 0 },
+				{ id: "o2", require_mfa: 0 }
+			]);
+			db.prepare("UPDATE organizations SET require_mfa = 1 WHERE id = 'o1'").run();
+			expect(db.prepare("SELECT require_mfa FROM organizations WHERE id = 'o1'").get()).toEqual({ require_mfa: 1 });
+			expect(() => db.prepare("UPDATE organizations SET require_mfa = 2 WHERE id = 'o1'").run()).toThrow();
 			expect(integrity(db)).toBe("ok");
 			expect(foreignKeyViolations(db)).toEqual([]);
 		} finally {

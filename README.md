@@ -8,7 +8,7 @@ AgentGuard Global is a Cloudflare Workers platform for read-only AI-agent securi
 - Fail-closed same-origin and CSRF checks for cookie-authenticated state changes. Exact canonical `APP_ORIGIN`; plain HTTP is accepted only for loopback development.
 - Organizations, memberships, and server-side roles for owners, admins, analysts, and viewers. Queries are scoped by organization and user identifiers.
 - Atomic ownership transfer with conditional updates and a database guard. A concurrent member change rolls back the whole transfer.
-- Account security: TOTP MFA with encrypted secrets, one-time recovery codes, replay protection, 15-minute step-up authentication, session listing/revocation, password change, export, and deletion.
+- Account security: TOTP MFA with encrypted secrets, one-time recovery codes, replay protection, 15-minute step-up authentication, session listing/revocation, password change, export, and deletion. Owners and admins can set `requireMfa` on an organization. Password accounts without MFA are blocked from organization-scoped routes until they enroll MFA; accounts linked to an active SSO identity delegate MFA to the identity provider.
 - OIDC SSO with discovery, PKCE S256, single-use state bound to a browser cookie, nonce, JWKS signature verification, exact issuer/audience checks, and verified-email account linking. Client secrets are encrypted at rest.
 - Enterprise API keys with allowlisted scopes, expiry, hashing, rotation, revocation, rate limiting, and audit events.
 - SCIM 2.0 user provisioning (`/scim/v2/:organizationId/Users`) with organization-scoped bearer tokens, hashed storage, pagination, filters, create/read/update/patch/delete, owner protection, bulk operations, and `application/json` or `application/scim+json` request bodies. Re-provisioning a previously deleted SCIM user clears the disabled state.
@@ -47,6 +47,7 @@ Production D1 backup, point-in-time restore, live OIDC provider setup, live SIEM
 - `migrations/0005_monitoring.sql`: organization-scoped monitoring assets and hashed ingest credentials, sanitized observations, deduplicated incidents, incident history, and monitoring retention.
 - `migrations/0006_enterprise_identity_contracts.sql`: SAML 2.0 SSO configuration, durable SAML request and replay cache, SCIM 2.0 Groups and membership, enterprise contracts, immutable usage events, and database-level seat, asset, assessment, and observation entitlement triggers.
 - `migrations/0007_admin_chat_audit_billing.sql`: organization-controlled chat auditing (disabled by default) and billing webhook idempotency tracking.
+- `migrations/0008_organization_mfa_enforcement.sql`: organization-wide MFA enforcement flag (disabled by default).
 
 Do not edit an already-applied migration. Do not apply migrations to a live database without explicit approval.
 

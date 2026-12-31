@@ -142,6 +142,7 @@ async function loadOrganizationSettings() {
 		byId("organization-settings-form").elements.name.value = organization.name;
 		byId("organization-settings-form").elements.assessmentRetentionDays.value = organization.assessment_retention_days;
 		byId("organization-settings-form").elements.chatRetentionDays.value = organization.chat_retention_days ?? "";
+		byId("organization-settings-form").elements.requireMfa.checked = Boolean(organization.require_mfa);
 		byId("chat-audit-enabled").checked = Boolean(organization.chat_audit_enabled);
 	} catch (error) {
 		setNotice("workspace-message", error.message, "error");
@@ -1599,9 +1600,10 @@ async function bootstrap() {
 			setNotice("workspace-message", "Enter chat retention days from 1 to 365, or leave it blank for the default.", "error");
 			return;
 		}
+		const requireMfa = Boolean(event.currentTarget.elements.requireMfa.checked);
 		try {
 			const name = values.get("name");
-			await api(`/api/orgs/${encodeURIComponent(state.organizationId)}`, "PATCH", { name, assessmentRetentionDays: retentionDays, chatRetentionDays });
+			await api(`/api/orgs/${encodeURIComponent(state.organizationId)}`, "PATCH", { name, assessmentRetentionDays: retentionDays, chatRetentionDays, requireMfa });
 			setNotice("workspace-message", "Organization settings saved.", "success");
 			await loadOrganizations();
 		} catch (error) { setNotice("workspace-message", error.message, "error"); }
@@ -1709,6 +1711,9 @@ async function bootstrap() {
 		showApp();
 		resetChat();
 		await loadOrganizations();
+		if (session.mfaEnrollmentRequired) {
+			setNotice("workspace-message", "Multi-factor authentication is required for this organization. Enable MFA in Account security to continue.", "error");
+		}
 		await loadAccountSecurity();
 		await handleInvitation();
 	} catch {
