@@ -1,7 +1,10 @@
 import type { Env, Role } from "./types";
 
-const PASSWORD_ITERATIONS = 210_000;
+const PASSWORD_KDF_ALGORITHM = "pbkdf2-sha256-v2";
+const PASSWORD_STAGE_ITERATIONS = 70_000;
+const PASSWORD_SALT_BYTES = 16;
 const PASSWORD_BYTES = 32;
+const LEGACY_PASSWORD_ALGORITHM = "pbkdf2-sha256";
 
 export function randomToken(bytes = 32): string {
 	const value = crypto.getRandomValues(new Uint8Array(bytes));
@@ -106,38 +109,71 @@ export async function decryptSecret(encoded: string, keyValue: unknown): Promise
 	return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(plaintext);
 }
 
-export async function hashPassword(password: string): Promise<string> {
-	const salt = crypto.getRandomValues(new Uint8Array(16));
-	const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]);
+async function derivePasswordBlock(input: Uint8Array, salt: Uint8Array, iterations: number): Promise<Uint8Array> {
+	const key = await crypto.subtle.importKey("raw", input, "PBKDF2", false, ["deriveBits"]);
 	const bits = await crypto.subtle.deriveBits(
-		{ name: "PBKDF2", hash: "SHA-256", salt, iterations: PASSWORD_ITERATIONS },
+		{ name: "PBKDF2", hash: "SHA-256", salt, iterations },
 		key,
 		PASSWORD_BYTES * 8
 	);
-	return `pbkdf2-sha256$${PASSWORD_ITERATIONS}$${toBase64Url(salt)}$${toBase64Url(new Uint8Array(bits))}`;
+	return new Uint8Array(bits);
+}
+
+async function derivePasswordHash(password: string, salts: readonly Uint8Array[], iterations: number): Promise<Uint8Array> {
+	let block: Uint8Array = new TextEncoder().encode(password);
+	for (const salt of salts) block = await derivePasswordBlock(block, salt, iterations);
+	return block;
+}
+
+function decodePasswordComponent(value: string, bytes: number): Uint8Array | null {
+	if (!/^[A-Za-z0-9_-]+$/.test(value)) return null;
+	try {
+		const decoded = fromBase64Url(value);
+		return decoded.length === bytes ? decoded : null;
+	} catch {
+		return null;
+	}
+}
+
+async function runDummyPasswordDerivation(): Promise<void> {
+	const salt = new Uint8Array(PASSWORD_SALT_BYTES);
+	await derivePasswordHash("invalid-password", [salt, salt, salt], PASSWORD_STAGE_ITERATIONS);
+}
+
+export async function hashPassword(password: string): Promise<string> {
+	const salts = [
+		crypto.getRandomValues(new Uint8Array(PASSWORD_SALT_BYTES)),
+		crypto.getRandomValues(new Uint8Array(PASSWORD_SALT_BYTES)),
+		crypto.getRandomValues(new Uint8Array(PASSWORD_SALT_BYTES))
+	];
+	const derived = await derivePasswordHash(password, salts, PASSWORD_STAGE_ITERATIONS);
+	return `${PASSWORD_KDF_ALGORITHM}$${PASSWORD_STAGE_ITERATIONS}$${salts.map(toBase64Url).join("$")}$${toBase64Url(derived)}`;
 }
 
 export async function verifyPassword(password: string, encoded: string): Promise<boolean> {
-	const [algorithm, iterationsText, saltText, expectedText] = encoded.split("$");
-	const iterations = Number(iterationsText);
-	if (
-		algorithm !== "pbkdf2-sha256" ||
-		!Number.isInteger(iterations) ||
-		iterations < 100_000 ||
-		iterations > 1_000_000 ||
-		!saltText ||
-		!expectedText
-	) return false;
+	if (typeof encoded !== "string" || encoded.length > 1024) return false;
+	if (encoded.startsWith(`${LEGACY_PASSWORD_ALGORITHM}$`)) {
+		// Legacy hashes used 210,000 iterations, above the Workers PBKDF2 limit.
+		// They cannot be verified here. Run equivalent dummy work and reject safely.
+		try {
+			await runDummyPasswordDerivation();
+		} catch {
+			// Fall through to the false result.
+		}
+		return false;
+	}
+	const parts = encoded.split("$");
+	if (parts.length !== 6 || parts[0] !== PASSWORD_KDF_ALGORITHM) return false;
+	const iterations = Number(parts[1]);
+	if (!Number.isInteger(iterations) || iterations !== PASSWORD_STAGE_ITERATIONS) return false;
+	const salt1 = decodePasswordComponent(parts[2], PASSWORD_SALT_BYTES);
+	const salt2 = decodePasswordComponent(parts[3], PASSWORD_SALT_BYTES);
+	const salt3 = decodePasswordComponent(parts[4], PASSWORD_SALT_BYTES);
+	const expected = decodePasswordComponent(parts[5], PASSWORD_BYTES);
+	if (!salt1 || !salt2 || !salt3 || !expected) return false;
 	try {
-		const salt = fromBase64Url(saltText);
-		const expected = fromBase64Url(expectedText);
-		const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]);
-		const bits = await crypto.subtle.deriveBits(
-			{ name: "PBKDF2", hash: "SHA-256", salt, iterations },
-			key,
-			expected.length * 8
-		);
-		return constantTimeEqual(new Uint8Array(bits), expected);
+		const derived = await derivePasswordHash(password, [salt1, salt2, salt3], iterations);
+		return constantTimeEqual(derived, expected);
 	} catch {
 		return false;
 	}

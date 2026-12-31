@@ -1,16 +1,71 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/types";
 import { handlePlatformRequest } from "../src/platform";
 import { can, configuredAppOrigin, hashPassword, sha256, trustedEmailBaseUrl, validEmail, validPassword, verifyPassword } from "../src/security";
 
+async function withCloudflarePbkdf2Limit<T>(run: (iterations: number[]) => Promise<T>): Promise<{ result: T; iterations: number[] }> {
+	const iterations: number[] = [];
+	const subtle = crypto.subtle;
+	const original = subtle.deriveBits.bind(subtle);
+	const spy = vi.spyOn(subtle, "deriveBits").mockImplementation(async (algorithm, baseKey, length) => {
+		if (typeof algorithm === "object" && algorithm !== null && "iterations" in algorithm) {
+			const requested = Number(algorithm.iterations);
+			iterations.push(requested);
+			if (requested > 100_000) {
+				throw new Error(`Pbkdf2 failed: iteration counts above 100000 are not supported (requested ${requested}).`);
+			}
+		}
+		return original(algorithm, baseKey, length);
+	});
+	try {
+		return { result: await run(iterations), iterations };
+	} finally {
+		spy.mockRestore();
+	}
+}
+
 describe("credential primitives and policy", () => {
-	it("hashes passwords with a salted PBKDF2 encoding and verifies them", async () => {
+	it("hashes passwords with a versioned multi-stage PBKDF2 encoding and verifies them", async () => {
 		const encoded = await hashPassword("long-safe-password-123");
-		expect(encoded).toMatch(/^pbkdf2-sha256\$210000\$/);
+		expect(encoded).toMatch(/^pbkdf2-sha256-v2\$70000\$[A-Za-z0-9_-]{22}\$[A-Za-z0-9_-]{22}\$[A-Za-z0-9_-]{22}\$[A-Za-z0-9_-]{43}$/);
 		expect(encoded).not.toContain("long-safe-password-123");
 		expect(await verifyPassword("long-safe-password-123", encoded)).toBe(true);
 		expect(await verifyPassword("wrong-password", encoded)).toBe(false);
+		const second = await hashPassword("long-safe-password-123");
+		expect(second).not.toBe(encoded);
+		expect(second.split("$").slice(2, 5)).not.toEqual(encoded.split("$").slice(2, 5));
+		expect(await verifyPassword("long-safe-password-123", second)).toBe(true);
+	});
+
+	it("keeps every WebCrypto PBKDF2 call within Cloudflare's 100,000-iteration limit", async () => {
+		const { result, iterations } = await withCloudflarePbkdf2Limit(async () => {
+			const encoded = await hashPassword("long-safe-password-123");
+			return verifyPassword("long-safe-password-123", encoded);
+		});
+		expect(result).toBe(true);
+		expect(iterations).toHaveLength(6);
+		expect(Math.max(...iterations)).toBeLessThanOrEqual(100_000);
+		expect(iterations.slice(0, 3).reduce((sum, value) => sum + value, 0)).toBe(210_000);
+		expect(iterations.slice(3, 6).reduce((sum, value) => sum + value, 0)).toBe(210_000);
+	});
+
+	it("rejects malformed and unsupported legacy password hashes safely", async () => {
+		const malformed = [
+			"",
+			"not-a-hash",
+			"pbkdf2-sha256-v2$70000$bad$bad$bad$bad",
+			"pbkdf2-sha256-v2$100001$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+			"pbkdf2-sha256-v2$70000$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+			"pbkdf2-sha256-v2$70000$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAA$!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"
+		];
+		for (const encoded of malformed) {
+			expect(await verifyPassword("long-safe-password-123", encoded)).toBe(false);
+		}
+		const legacy = "pbkdf2-sha256$210000$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+		const { result, iterations } = await withCloudflarePbkdf2Limit(() => verifyPassword("long-safe-password-123", legacy));
+		expect(result).toBe(false);
+		expect(Math.max(...iterations)).toBeLessThanOrEqual(100_000);
 	});
 
 	it("uses an irreversible token digest", async () => {
@@ -131,6 +186,20 @@ describe("protected API boundary", () => {
 			body: JSON.stringify({ email: "user@example.test", password: "long-password-123" })
 		}), env());
 		expect(response.status).toBe(401);
+	});
+
+	it("uses the versioned dummy login hash within Cloudflare's PBKDF2 limit", async () => {
+		const { result: response, iterations } = await withCloudflarePbkdf2Limit(() =>
+			handlePlatformRequest(new Request("https://agentguard.test/api/login", {
+				method: "POST",
+				headers: { Origin: "https://agentguard.test", "Content-Type": "application/json" },
+				body: JSON.stringify({ email: "missing@example.test", password: "long-password-123" })
+			}), env())
+		);
+		expect(response.status).toBe(401);
+		expect(iterations).toHaveLength(3);
+		expect(Math.max(...iterations)).toBeLessThanOrEqual(100_000);
+		expect(iterations.reduce((sum, value) => sum + value, 0)).toBe(210_000);
 	});
 
 	it("rejects malformed, wrong-content-type, and oversized JSON input", async () => {

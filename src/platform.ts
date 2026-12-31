@@ -521,7 +521,7 @@ async function login(request: Request, env: Env, context?: ExecutionContext): Pr
 	}
 	const user = email ? await env.DB.prepare("SELECT id, email, display_name, password_hash, disabled_at FROM users WHERE email = ?").bind(email).first<{ id: string; email: string; display_name: string; password_hash: string; disabled_at: number | null }>() : null;
 	const password = typeof input.password === "string" && input.password.length <= 128 ? input.password : "";
-	const hash = user?.password_hash ?? "pbkdf2-sha256$210000$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+	const hash = user?.password_hash ?? "pbkdf2-sha256-v2$70000$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 	const verified = await verifyPassword(password, hash);
 	if (!user || !verified || user.disabled_at !== null) {
 		if (user && verified && user.disabled_at !== null) {

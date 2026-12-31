@@ -6,7 +6,7 @@ The application is a Cloudflare Worker with static assets in `public/`, API logi
 
 ## Security design
 
-Passwords are hashed with per-password random salts using Web Crypto PBKDF2-HMAC-SHA-256 (210,000 iterations). The server issues 256-bit random session tokens and stores only SHA-256 digests in D1. Sessions expire after seven days; login replaces the presented session, password reset revokes all sessions, and logout deletes the current session. Cookies are `Secure`, `HttpOnly`, `SameSite=Strict`, and `Path=/`.
+Passwords are hashed with the versioned `pbkdf2-sha256-v2` format: three independent per-password random salts and three chained Web Crypto PBKDF2-HMAC-SHA-256 stages of 70,000 iterations each (210,000 total). Each Web Crypto call stays at or below Cloudflare Workers' 100,000-iteration limit. Legacy `pbkdf2-sha256` hashes with 210,000 iterations are rejected safely and require a password reset. The server issues 256-bit random session tokens and stores only SHA-256 digests in D1. Sessions expire after seven days; login replaces the presented session, password reset revokes all sessions, and logout deletes the current session. Cookies are `Secure`, `HttpOnly`, `SameSite=Strict`, and `Path=/`.
 
 The `/api/session` response supplies a CSRF nonce held only in JavaScript memory. State-changing endpoints require both an exact same-origin `Origin` and a matching `X-CSRF-Token`. Origin checking fails closed: `APP_ORIGIN` must be configured and must be a valid canonical origin (no credentials, path, query, or fragment). Plain HTTP is accepted only for `localhost`, `127.0.0.1`, and `[::1]` development hosts. If `APP_ORIGIN` is missing or invalid, state-changing API requests are rejected with 403.
 

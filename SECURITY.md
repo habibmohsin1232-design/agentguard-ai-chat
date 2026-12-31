@@ -6,7 +6,8 @@ Do not open a public issue for a suspected vulnerability. Use GitHub private vul
 
 ## Security model summary
 
-- Passwords use salted PBKDF2-HMAC-SHA-256 with 210,000 iterations. Session, reset, invitation, MFA challenge, API key, and SCIM tokens use high-entropy random values; only SHA-256 digests are stored for session, reset, invitation, API key, SCIM, and MFA recovery tokens.
+- Passwords use versioned `pbkdf2-sha256-v2` with three independent random salts and three chained PBKDF2-HMAC-SHA-256 stages of 70,000 iterations each (210,000 total). Each Web Crypto call stays within Cloudflare Workers' 100,000-iteration limit. Session, reset, invitation, MFA challenge, API key, and SCIM tokens use high-entropy random values; only SHA-256 digests are stored for session, reset, invitation, API key, SCIM, and MFA recovery tokens.
+- Legacy `pbkdf2-sha256` hashes with 210,000 iterations cannot run on Cloudflare Workers' PBKDF2 limit. They are rejected safely and require a password reset.
 - Cookies are `HttpOnly`, `Secure`, `SameSite=Strict`, and `Path=/`, with `__Host-` names for session, MFA challenge, and OIDC state cookies.
 - Cookie-authenticated state-changing API calls require an exact configured `APP_ORIGIN` and a CSRF token. Machine API keys and SCIM bearer tokens do not use cookies or CSRF; they are scoped to one organization and checked by token hash.
 - Email links require a trusted configured origin and use URL fragments.
