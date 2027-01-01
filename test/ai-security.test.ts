@@ -407,6 +407,10 @@ describe("Scheduled AI security sweep", () => {
 		const { test, org, ownerSession } = await setup();
 		try {
 			const now = 1_800_000_000;
+			test.db.execute(
+				"INSERT INTO ai_assets (id, organization_id, fingerprint, name, asset_kind, first_seen_at, last_seen_at, created_at, updated_at) VALUES (?, ?, ?, ?, 'ai_agent', ?, ?, ?, ?)",
+				"asset-1", org.id, "scheduled-test-asset", "Scheduled Test Agent", now, now, now, now
+			);
 			const approval = await handlePlatformRequest(apiRequest(`/api/orgs/${org.id}/ai/approvals`, { session: ownerSession, body: { action: "block", targetType: "asset", targetId: "asset-1", reason: "temp", expiresAt: now - 10 } }), test.env, test.ctx as never);
 			expect(approval.status).toBe(201);
 

@@ -38,12 +38,12 @@ BEGIN SELECT RAISE(ABORT, 'tenant_mismatch:assessments_creator'); END;
 
 CREATE TRIGGER tenant_guard_audit_logs_actor_insert
 BEFORE INSERT ON audit_logs
-WHEN (NEW.organization_id IS NOT NULL AND (NOT EXISTS (SELECT 1 FROM organizations o WHERE o.id = NEW.organization_id) OR (NEW.actor_user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM organization_members m WHERE m.organization_id = NEW.organization_id AND m.user_id = NEW.actor_user_id))))
+WHEN (NEW.organization_id IS NOT NULL AND NEW.event_type != 'organization.deleted' AND (NOT EXISTS (SELECT 1 FROM organizations o WHERE o.id = NEW.organization_id) OR (NEW.actor_user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM organization_members m WHERE m.organization_id = NEW.organization_id AND m.user_id = NEW.actor_user_id))))
 BEGIN SELECT RAISE(ABORT, 'tenant_mismatch:audit_logs_actor'); END;
 
 CREATE TRIGGER tenant_guard_audit_logs_actor_update
 BEFORE UPDATE OF organization_id, actor_user_id ON audit_logs
-WHEN (NEW.organization_id IS NOT NULL AND (NOT EXISTS (SELECT 1 FROM organizations o WHERE o.id = NEW.organization_id) OR (NEW.actor_user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM organization_members m WHERE m.organization_id = NEW.organization_id AND m.user_id = NEW.actor_user_id))))
+WHEN (NEW.organization_id IS NOT NULL AND NEW.event_type != 'organization.deleted' AND (NOT EXISTS (SELECT 1 FROM organizations o WHERE o.id = NEW.organization_id) OR (NEW.actor_user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM organization_members m WHERE m.organization_id = NEW.organization_id AND m.user_id = NEW.actor_user_id))))
 BEGIN SELECT RAISE(ABORT, 'tenant_mismatch:audit_logs_actor'); END;
 
 CREATE TRIGGER tenant_guard_chat_conversations_user_insert
@@ -108,12 +108,22 @@ BEGIN SELECT RAISE(ABORT, 'tenant_mismatch:organization_saml_configs_creator'); 
 
 CREATE TRIGGER tenant_guard_sso_identities_user_insert
 BEFORE INSERT ON sso_identities
-WHEN (NOT EXISTS (SELECT 1 FROM organization_members m WHERE m.organization_id = NEW.organization_id AND m.user_id = NEW.user_id))
+WHEN (
+  NOT EXISTS (SELECT 1 FROM organization_members m WHERE m.organization_id = NEW.organization_id AND m.user_id = NEW.user_id)
+  AND NOT EXISTS (SELECT 1 FROM organization_sso_configs c WHERE c.organization_id = NEW.organization_id AND c.enabled = 1 AND c.auto_provision = 1)
+  AND NOT EXISTS (SELECT 1 FROM organization_saml_configs c WHERE c.organization_id = NEW.organization_id AND c.enabled = 1 AND c.auto_provision = 1)
+  AND NOT EXISTS (SELECT 1 FROM invitations i WHERE i.organization_id = NEW.organization_id AND i.email = NEW.email AND i.accepted_at IS NULL AND i.expires_at > NEW.created_at)
+)
 BEGIN SELECT RAISE(ABORT, 'tenant_mismatch:sso_identities_user'); END;
 
 CREATE TRIGGER tenant_guard_sso_identities_user_update
 BEFORE UPDATE OF organization_id, user_id ON sso_identities
-WHEN (NOT EXISTS (SELECT 1 FROM organization_members m WHERE m.organization_id = NEW.organization_id AND m.user_id = NEW.user_id))
+WHEN (
+  NOT EXISTS (SELECT 1 FROM organization_members m WHERE m.organization_id = NEW.organization_id AND m.user_id = NEW.user_id)
+  AND NOT EXISTS (SELECT 1 FROM organization_sso_configs c WHERE c.organization_id = NEW.organization_id AND c.enabled = 1 AND c.auto_provision = 1)
+  AND NOT EXISTS (SELECT 1 FROM organization_saml_configs c WHERE c.organization_id = NEW.organization_id AND c.enabled = 1 AND c.auto_provision = 1)
+  AND NOT EXISTS (SELECT 1 FROM invitations i WHERE i.organization_id = NEW.organization_id AND i.email = NEW.email AND i.accepted_at IS NULL AND i.expires_at > NEW.created_at)
+)
 BEGIN SELECT RAISE(ABORT, 'tenant_mismatch:sso_identities_user'); END;
 
 CREATE TRIGGER tenant_guard_api_keys_creator_insert
@@ -148,12 +158,12 @@ BEGIN SELECT RAISE(ABORT, 'tenant_mismatch:scim_identities_user'); END;
 
 CREATE TRIGGER tenant_guard_security_event_outbox_tenant_insert
 BEFORE INSERT ON security_event_outbox
-WHEN (NEW.organization_id IS NOT NULL AND (NOT EXISTS (SELECT 1 FROM organizations o WHERE o.id = NEW.organization_id) OR (NEW.actor_user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM organization_members m WHERE m.organization_id = NEW.organization_id AND m.user_id = NEW.actor_user_id))))
+WHEN (NEW.organization_id IS NOT NULL AND NEW.event_type != 'organization.deleted' AND (NOT EXISTS (SELECT 1 FROM organizations o WHERE o.id = NEW.organization_id) OR (NEW.actor_user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM organization_members m WHERE m.organization_id = NEW.organization_id AND m.user_id = NEW.actor_user_id))))
 BEGIN SELECT RAISE(ABORT, 'tenant_mismatch:security_event_outbox_tenant'); END;
 
 CREATE TRIGGER tenant_guard_security_event_outbox_tenant_update
 BEFORE UPDATE OF organization_id, actor_user_id ON security_event_outbox
-WHEN (NEW.organization_id IS NOT NULL AND (NOT EXISTS (SELECT 1 FROM organizations o WHERE o.id = NEW.organization_id) OR (NEW.actor_user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM organization_members m WHERE m.organization_id = NEW.organization_id AND m.user_id = NEW.actor_user_id))))
+WHEN (NEW.organization_id IS NOT NULL AND NEW.event_type != 'organization.deleted' AND (NOT EXISTS (SELECT 1 FROM organizations o WHERE o.id = NEW.organization_id) OR (NEW.actor_user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM organization_members m WHERE m.organization_id = NEW.organization_id AND m.user_id = NEW.actor_user_id))))
 BEGIN SELECT RAISE(ABORT, 'tenant_mismatch:security_event_outbox_tenant'); END;
 
 CREATE TRIGGER tenant_guard_organization_siem_webhooks_creator_insert
