@@ -411,9 +411,10 @@ describe("security event outbox organization scoping", () => {
 			await recordAuditEvent(test.env, org.id, null, "monitoring.incident_opened", { incident_id: "inc-2" });
 			await recordAuditEvent(test.env, otherOrg.id, null, "monitoring.incident_opened", { incident_id: "inc-3" });
 
-			const summary = await processSecurityOutbox(test.env, { organizationId: org.id, now: 0, limit: 10 });
+			const outboxRow = test.db.query<{ created_at: number }>("SELECT created_at FROM security_event_outbox WHERE organization_id = ? AND event_type = 'monitoring.incident_opened'", org.id)[0];
+			const summary = await processSecurityOutbox(test.env, { organizationId: org.id, now: outboxRow.created_at, limit: 10 });
 
-			expect(summary.processed).toBeGreaterThan(0);
+			expect(summary.processed).toBe(2);
 			const orgPending = test.db.query("SELECT COUNT(*) AS count FROM security_event_outbox WHERE organization_id = ? AND status = 'pending'", org.id)[0].count;
 			const otherPending = test.db.query("SELECT COUNT(*) AS count FROM security_event_outbox WHERE organization_id = ? AND status = 'pending'", otherOrg.id)[0].count;
 			expect(orgPending).toBe(0);
