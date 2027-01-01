@@ -400,3 +400,26 @@ describe("security event outbox retries, dead-letter handling, and APIs", () => 
 		}
 	});
 });
+
+describe("security event outbox organization scoping", () => {
+	it("processes only the supplied organization's pending rows and leaves others queued", async () => {
+		const test = createTestEnv();
+		try {
+			const org = seedOrganization(test.db, { name: "Scoped Org" });
+			const otherOrg = seedOrganization(test.db, { name: "Other Org" });
+			await recordAuditEvent(test.env, org.id, null, "monitoring.incident_opened", { incident_id: "inc-1" });
+			await recordAuditEvent(test.env, org.id, null, "monitoring.incident_opened", { incident_id: "inc-2" });
+			await recordAuditEvent(test.env, otherOrg.id, null, "monitoring.incident_opened", { incident_id: "inc-3" });
+
+			const summary = await processSecurityOutbox(test.env, { organizationId: org.id, now: 0, limit: 10 });
+
+			expect(summary.processed).toBeGreaterThan(0);
+			const orgPending = test.db.query("SELECT COUNT(*) AS count FROM security_event_outbox WHERE organization_id = ? AND status = 'pending'", org.id)[0].count;
+			const otherPending = test.db.query("SELECT COUNT(*) AS count FROM security_event_outbox WHERE organization_id = ? AND status = 'pending'", otherOrg.id)[0].count;
+			expect(orgPending).toBe(0);
+			expect(otherPending).toBe(1);
+		} finally {
+			test.cleanup();
+		}
+	});
+});

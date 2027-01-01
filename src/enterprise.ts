@@ -495,7 +495,7 @@ export async function outboxList(request: Request, env: Env, orgId: string): Pro
 
 export async function outboxProcess(env: Env, orgId: string, session: SessionContext): Promise<Response> {
 	await recordAuditEvent(env, orgId, session.user.id, "outbox.process_requested", {}, { queueOutbox: false });
-	const summary = await processSecurityOutbox(env, { limit: 50 });
+	const summary = await processSecurityOutbox(env, { limit: 50, organizationId: orgId });
 	return json({ ok: true, ...summary });
 }
 

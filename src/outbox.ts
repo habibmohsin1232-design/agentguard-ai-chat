@@ -25,16 +25,20 @@ export function shouldQueueSecurityEvent(eventType: string): boolean {
 
 export async function processSecurityOutbox(
 	env: Env,
-	options: { limit?: number; now?: number } = {}
+	options: { limit?: number; now?: number; organizationId?: string } = {}
 ): Promise<{ processed: number; delivered: number; skipped: number; retried: number; deadLettered: number }> {
 	const now = options.now ?? nowSeconds();
 	const limit = Math.min(Math.max(options.limit ?? 20, 1), 100);
 	const summary = { processed: 0, delivered: 0, skipped: 0, retried: 0, deadLettered: 0 };
+	const organizationClause = options.organizationId ? "AND o.organization_id = ?" : "";
+	const bindValues: (number | string)[] = options.organizationId
+		? [now, now, options.organizationId, limit]
+		: [now, now, limit];
 	const rows = await env.DB.prepare(
 		"SELECT o.id, o.organization_id, o.actor_user_id, o.event_type, o.created_at, o.available_at, o.attempts, o.max_attempts, o.status, o.last_error, o.locked_until, o.delivered_at, o.delivery_note, a.metadata_json AS audit_metadata_json " +
 		"FROM security_event_outbox o LEFT JOIN audit_logs a ON a.id = o.id " +
-		"WHERE o.status = 'pending' AND o.available_at <= ? AND (o.locked_until IS NULL OR o.locked_until <= ?) ORDER BY o.created_at ASC LIMIT ?"
-	).bind(now, now, limit).all<OutboxRow>();
+		`WHERE o.status = 'pending' AND o.available_at <= ? AND (o.locked_until IS NULL OR o.locked_until <= ?) ${organizationClause} ORDER BY o.created_at ASC LIMIT ?`
+	).bind(...bindValues).all<OutboxRow>();
 	for (const row of rows.results) {
 		const claim = await env.DB.prepare(
 			"UPDATE security_event_outbox SET attempts = attempts + 1, locked_until = ? WHERE id = ? AND status = 'pending' AND available_at <= ? AND (locked_until IS NULL OR locked_until <= ?)"
