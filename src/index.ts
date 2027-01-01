@@ -1,6 +1,7 @@
 import { handlePlatformRequest } from "./platform";
 import { runScheduledMaintenance } from "./lifecycle";
 import { runScheduledMonitoring } from "./monitoring";
+import { runScheduledContractExpiry } from "./contracts";
 import { processSecurityOutbox } from "./outbox";
 import type { Env } from "./types";
 
@@ -58,6 +59,11 @@ export default {
 					await runScheduledMonitoring(env, now);
 				} catch (error) {
 					logScheduledFailure("scheduled_monitoring_failed", error);
+				}
+				try {
+					await runScheduledContractExpiry(env, now);
+				} catch (error) {
+					logScheduledFailure("scheduled_contract_expiry_failed", error);
 				}
 			}
 			try {

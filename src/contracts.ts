@@ -303,3 +303,41 @@ export async function removeContract(request: Request, env: Env, orgId: string, 
 export async function usageStatus(env: Env, orgId: string): Promise<Response> {
   return json(await usageSummary(env, orgId));
 }
+
+export interface ContractExpirationSummary {
+  expired: number;
+  failed: number;
+}
+
+// Scheduled, evidence-based contract expiration. Only contracts still marked
+// "active" whose effective_until has passed are transitioned to "expired". The
+// transition is guarded by an atomic status/date predicate so repeated or
+// concurrent scheduled runs are idempotent, and every transition is recorded as
+// a consistent audit + SIEM outbox event through recordAuditEvent.
+export async function runScheduledContractExpiry(env: Env, now: number = nowSeconds()): Promise<ContractExpirationSummary> {
+  const summary: ContractExpirationSummary = { expired: 0, failed: 0 };
+  const candidates = await env.DB.prepare(
+    "SELECT organization_id, contract_reference, plan_code, effective_until FROM organization_contracts " +
+    "WHERE status = 'active' AND effective_until IS NOT NULL AND effective_until <= ? " +
+    "ORDER BY effective_until ASC, organization_id ASC"
+  ).bind(now).all<{ organization_id: string; contract_reference: string; plan_code: EnterprisePlanCode; effective_until: number }>();
+  for (const candidate of candidates.results) {
+    try {
+      const updated = await env.DB.prepare(
+        "UPDATE organization_contracts SET status = 'expired', updated_at = ? " +
+        "WHERE organization_id = ? AND status = 'active' AND effective_until IS NOT NULL AND effective_until <= ?"
+      ).bind(now, candidate.organization_id, now).run();
+      if ((updated.meta.changes ?? 0) !== 1) continue;
+      await recordAuditEvent(env, candidate.organization_id, null, "contract.expired", {
+        contract_reference: candidate.contract_reference,
+        plan_code: candidate.plan_code,
+        effective_until: candidate.effective_until
+      }, { createdAt: now });
+      summary.expired += 1;
+    } catch (error) {
+      summary.failed += 1;
+      console.error("contract_expiry_failed", candidate.organization_id, error instanceof Error ? error.message : error);
+    }
+  }
+  return summary;
+}

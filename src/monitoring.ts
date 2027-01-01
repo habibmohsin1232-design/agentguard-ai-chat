@@ -22,6 +22,9 @@ const MAX_FUTURE_SKEW_SECONDS = 300;
 const INGEST_RATE_LIMIT = 120;
 const SCHEDULED_MONITORING_INTERVAL_SECONDS = 900;
 const STALE_ASSET_SECONDS = 24 * 3600;
+// Incidents keyed with these reserved (non-finding) keys are meta-incidents and
+// are never auto-resolved from absence of evidence alone.
+const AUTO_RESOLVE_RESERVED_KEYS = new Set<string>(["risk-regression"]);
 
 export interface MonitoringAssetRow {
 	id: string;
@@ -868,6 +871,46 @@ export async function ingestMonitoringObservation(request: Request, env: Env, co
 		}
 	}
 
+	const autoResolvedIncidents: Array<{ id: string; dedupe_key: string; severity: string }> = [];
+	// Evidence-based auto-resolution. Only a complete configuration snapshot can
+	// prove a previously-open finding has cleared. Health checks, security
+	// signals, or observations without a configuration are treated as incomplete
+	// and never auto-resolve incidents. AI findings are resolved only when the AI
+	// assessment actually produced a result, and the reserved regression
+	// meta-incident is never auto-resolved from absence of evidence alone.
+	if (configuration !== undefined) {
+		const presentRuleKeys = new Set(findings.map(finding => String(finding.id || "monitoring-risk").slice(0, 100)));
+		const presentAiKeys = new Set(aiAssessment.ok ? aiFindings.map(finding => `ai:${String(finding.id || "ai-risk").slice(0, 90)}`) : []);
+		const activeIncidents = await env.DB.prepare(
+			"SELECT id, dedupe_key, severity FROM monitoring_incidents WHERE organization_id = ? AND asset_id = ? AND status IN ('open', 'acknowledged')"
+		).bind(asset.organization_id, asset.id).all<{ id: string; dedupe_key: string; severity: string }>();
+		for (const incident of activeIncidents.results) {
+			if (AUTO_RESOLVE_RESERVED_KEYS.has(incident.dedupe_key)) continue;
+			const isAiIncident = incident.dedupe_key.startsWith("ai:");
+			const stillPresent = isAiIncident
+				? !aiAssessment.ok || presentAiKeys.has(incident.dedupe_key)
+				: presentRuleKeys.has(incident.dedupe_key);
+			if (stillPresent) continue;
+			const resolution = await env.DB.batch([
+				env.DB.prepare(
+					"UPDATE monitoring_incidents SET status = 'resolved', resolved_at = ?, resolved_by = NULL, updated_at = ? WHERE id = ? AND organization_id = ? AND status IN ('open', 'acknowledged')"
+				).bind(now, now, incident.id, asset.organization_id),
+				env.DB.prepare(
+					"INSERT INTO monitoring_incident_history (id, organization_id, incident_id, actor_user_id, action, note, created_at) VALUES (?, ?, ?, NULL, 'resolved', ?, ?)"
+				).bind(crypto.randomUUID(), asset.organization_id, incident.id, `Auto-resolved: finding cleared in observation ${observationId}`, now)
+			]);
+			if ((resolution[0]?.meta.changes ?? 0) !== 1) continue;
+			await recordAuditEvent(env, asset.organization_id, null, "monitoring.incident_auto_resolved", {
+				incident_id: incident.id,
+				asset_id: asset.id,
+				dedupe_key: incident.dedupe_key,
+				severity: incident.severity,
+				observation_id: observationId
+			});
+			autoResolvedIncidents.push({ id: incident.id, dedupe_key: incident.dedupe_key, severity: incident.severity });
+		}
+	}
+
 	const securityStatus = securityStatusFor(assessment.outcome, severity);
 	await env.DB.prepare(
 		"UPDATE monitoring_assets SET last_seen_at = CASE WHEN last_seen_at IS NULL OR last_seen_at < ? THEN ? ELSE last_seen_at END, " +
@@ -892,6 +935,7 @@ export async function ingestMonitoringObservation(request: Request, env: Env, co
 		observation: saved ? publicObservation(saved, true) : null,
 		assessment: { outcome: assessment.outcome, summary: assessment.summary, findings },
 		ai: aiAssessment,
-		incidents: incidentResults
+		incidents: incidentResults,
+		autoResolvedIncidents
 	}, 201);
 }
