@@ -107,7 +107,7 @@ async function readResponseTextLimited(response: Response, maxBytes: number): Pr
 		offset += chunk.byteLength;
 	}
 	try {
-		return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+		return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
 	} catch {
 		return null;
 	}
