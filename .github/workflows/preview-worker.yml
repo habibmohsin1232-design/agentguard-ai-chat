@@ -1,0 +1,42 @@
+name: Deploy Preview Worker
+
+on:
+  push:
+    branches: [agentguard-platform-completion-v1]
+  pull_request:
+    branches: [agentguard-foundation-v1]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    name: Create branch Preview (not production)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout branch
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type-check and Wrangler dry-run
+        run: npm run check
+
+      # wrangler preview creates an isolated Preview environment + URL for this
+      # branch only. It does NOT deploy to or modify Production, and it does not
+      # change the "main" branch or merge/close PR #1.
+      - name: Create Cloudflare Preview (not deploy)
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: preview
