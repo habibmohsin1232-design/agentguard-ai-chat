@@ -680,7 +680,7 @@ describe("migration 0011 AI security platform", () => {
 				.run("appr-bad", "o1", "not_an_action", "asset", "aiasset1", now, now, now)).toThrow();
 
 			// Deleting the organization cascades AI security rows.
-			expect(db.prepare("DELETE FROM organizations WHERE id = 'o1'").run().meta.changes).toBe(1);
+			expect(db.prepare("DELETE FROM organizations WHERE id = 'o1'").run().changes).toBe(1);
 			expect(db.prepare("SELECT COUNT(*) AS count FROM ai_assets WHERE organization_id = 'o1'").get()).toEqual({ count: 0 });
 			expect(db.prepare("SELECT COUNT(*) AS count FROM ai_incidents WHERE organization_id = 'o1'").get()).toEqual({ count: 0 });
 			expect(integrity(db)).toBe("ok");
