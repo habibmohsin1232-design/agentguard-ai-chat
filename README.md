@@ -50,6 +50,7 @@ Production D1 backup, point-in-time restore, live OIDC provider setup, live SIEM
 - `migrations/0008_organization_mfa_enforcement.sql`: organization-wide MFA enforcement flag (disabled by default).
 - `migrations/0009_scim_group_role_mappings.sql`: SCIM identity base roles and organization-scoped SCIM group-to-role mappings.
 - `migrations/0010_scim_manual_role_overrides.sql`: manual role override protection for SCIM synchronization.
+- `migrations/0011_ai_security.sql`: organization-scoped AI asset discovery and inventory, shadow AI and MCP discovery/governance, AI posture findings, workflow/transaction traces, runtime content inspections, enterprise AI policies, AI security incidents with an investigation timeline, the advisory AI security gateway boundary, human-approved enforcement approvals, and AI security retention.
 
 Do not edit an already-applied migration. Do not apply migrations to a live database without explicit approval.
 

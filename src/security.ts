@@ -244,14 +244,17 @@ export type Permission =
 	| "assess:read"
 	| "assess:manage"
 	| "audit:read"
+	| "ai:read"
+	| "ai:manage"
+	| "ai:enforce"
 	| "chat:use";
 
 export function can(role: Role, permission: Permission): boolean {
 	const permissions: Record<Role, readonly string[]> = {
-		owner: ["org:read", "org:manage", "members:read", "members:manage", "assess:create", "assess:read", "assess:manage", "audit:read", "chat:use"],
-		admin: ["org:read", "org:manage", "members:read", "members:manage", "assess:create", "assess:read", "assess:manage", "audit:read", "chat:use"],
-		analyst: ["org:read", "assess:create", "assess:read", "chat:use"],
-		viewer: ["org:read", "assess:read"]
+		owner: ["org:read", "org:manage", "members:read", "members:manage", "assess:create", "assess:read", "assess:manage", "audit:read", "ai:read", "ai:manage", "ai:enforce", "chat:use"],
+		admin: ["org:read", "org:manage", "members:read", "members:manage", "assess:create", "assess:read", "assess:manage", "audit:read", "ai:read", "ai:manage", "ai:enforce", "chat:use"],
+		analyst: ["org:read", "assess:create", "assess:read", "ai:read", "ai:manage", "chat:use"],
+		viewer: ["org:read", "assess:read", "ai:read"]
 	};
 	return permissions[role].includes(permission);
 }

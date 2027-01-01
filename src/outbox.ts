@@ -20,7 +20,7 @@ export interface OutboxRow {
 }
 
 export function shouldQueueSecurityEvent(eventType: string): boolean {
-	return /^(auth|organization|member|account|api_key|sso|scim|mfa|audit|security|siem|outbox|monitoring|contract)\./.test(eventType);
+	return /^(auth|organization|member|account|api_key|sso|scim|mfa|audit|security|siem|outbox|monitoring|contract|ai)\./.test(eventType);
 }
 
 export async function processSecurityOutbox(

@@ -197,6 +197,54 @@ paths:
           description: Invalid ingest credential
         "429":
           description: Rate limited
+  /api/ai/ingest:
+    post:
+      summary: Ingest AI runtime content inspection (redacted advisory record)
+      security:
+        - bearerApiKey: []
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AiInspectionIngestRequest"
+      responses:
+        "200":
+          description: Inspection accepted (advisory; no customer action taken)
+        "401":
+          description: Invalid ingest credential
+        "429":
+          description: Rate limited
+  /api/ai/traces:
+    post:
+      summary: Ingest AI agent workflow trace
+      security:
+        - bearerApiKey: []
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AiTraceIngestRequest"
+      responses:
+        "200":
+          description: Trace accepted (advisory; no customer action taken)
+        "401":
+          description: Invalid ingest credential
+        "429":
+          description: Rate limited
   /api/billing/stripe/webhook:
     post:
       summary: Stripe billing webhook
@@ -1554,6 +1602,582 @@ paths:
       responses:
         "200":
           description: Incident resolved
+  /api/orgs/{orgId}/ai/status:
+    get:
+      summary: AI security platform status overview
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: AI security status
+  /api/orgs/{orgId}/ai/assets:
+    get:
+      summary: List discovered AI assets
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: AI asset list
+    post:
+      summary: Register or discover an AI asset
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AiAssetCreateRequest"
+      responses:
+        "201":
+          description: AI asset registered
+  /api/orgs/{orgId}/ai/assets/{assetId}:
+    get:
+      summary: Get an AI asset
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: assetId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: AI asset details
+    patch:
+      summary: Update an AI asset
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: assetId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AiAssetUpdateRequest"
+      responses:
+        "200":
+          description: AI asset updated
+    delete:
+      summary: Delete an AI asset
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: assetId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfirmTrueRequest"
+      responses:
+        "200":
+          description: AI asset deleted
+  /api/orgs/{orgId}/ai/assets/{assetId}/assess:
+    post:
+      summary: Run AI asset posture assessment and risk scoring
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: assetId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AiAssetAssessRequest"
+      responses:
+        "200":
+          description: Assessment completed
+  /api/orgs/{orgId}/ai/findings:
+    get:
+      summary: List AI security posture findings
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Finding list
+  /api/orgs/{orgId}/ai/shadow:
+    get:
+      summary: Shadow AI summary
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Shadow AI summary
+  /api/orgs/{orgId}/ai/mcp:
+    get:
+      summary: List MCP servers
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: MCP server list
+    post:
+      summary: Register an MCP server
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AiMcpServerCreateRequest"
+      responses:
+        "201":
+          description: MCP server registered
+  /api/orgs/{orgId}/ai/mcp/{serverId}:
+    get:
+      summary: Get an MCP server
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: serverId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: MCP server details
+    patch:
+      summary: Update MCP server governance
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: serverId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AiMcpServerUpdateRequest"
+      responses:
+        "200":
+          description: MCP server updated
+    delete:
+      summary: Delete an MCP server
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: serverId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfirmTrueRequest"
+      responses:
+        "200":
+          description: MCP server deleted
+  /api/orgs/{orgId}/ai/traces:
+    get:
+      summary: List AI agent workflow traces
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Trace list
+    post:
+      summary: Record an AI agent workflow trace
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AiTraceIngestRequest"
+      responses:
+        "201":
+          description: Trace recorded
+  /api/orgs/{orgId}/ai/traces/{traceId}:
+    get:
+      summary: Get an AI agent workflow trace with steps
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: traceId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Trace details
+    delete:
+      summary: Delete an AI agent workflow trace
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: traceId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfirmTrueRequest"
+      responses:
+        "200":
+          description: Trace deleted
+  /api/orgs/{orgId}/ai/inspections:
+    get:
+      summary: List AI runtime content inspections
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Inspection list
+  /api/orgs/{orgId}/ai/inspections/{inspectionId}:
+    get:
+      summary: Get an AI runtime content inspection
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: inspectionId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Inspection details
+  /api/orgs/{orgId}/ai/policies:
+    get:
+      summary: List AI security policies
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Policy list
+    post:
+      summary: Create an AI security policy
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AiPolicyCreateRequest"
+      responses:
+        "201":
+          description: Policy created
+  /api/orgs/{orgId}/ai/policies/{policyId}:
+    get:
+      summary: Get an AI security policy
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: policyId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Policy details
+    patch:
+      summary: Update an AI security policy
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: policyId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AiPolicyUpdateRequest"
+      responses:
+        "200":
+          description: Policy updated
+    delete:
+      summary: Delete an AI security policy
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: policyId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfirmTrueRequest"
+      responses:
+        "200":
+          description: Policy deleted
+  /api/orgs/{orgId}/ai/incidents:
+    get:
+      summary: List AI security incidents
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Incident list
+  /api/orgs/{orgId}/ai/incidents/{incidentId}:
+    get:
+      summary: Get an AI security incident
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: incidentId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Incident details
+  /api/orgs/{orgId}/ai/incidents/{incidentId}/investigate:
+    post:
+      summary: Update AI incident investigation state
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: incidentId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AiIncidentInvestigateRequest"
+      responses:
+        "200":
+          description: Incident investigation updated
+  /api/orgs/{orgId}/ai/incidents/{incidentId}/forensics:
+    get:
+      summary: Export AI incident forensic timeline and linked evidence
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: incidentId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Forensic evidence bundle
+  /api/orgs/{orgId}/ai/gateway:
+    get:
+      summary: Get AI security gateway configuration
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Gateway configuration
+    patch:
+      summary: Update AI security gateway configuration (blocking requires explicit authorization)
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AiGatewayUpdateRequest"
+      responses:
+        "200":
+          description: Gateway configuration updated
+  /api/orgs/{orgId}/ai/approvals:
+    get:
+      summary: List AI enforcement approval requests
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Approval list
+    post:
+      summary: Request an AI enforcement approval
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AiApprovalRequest"
+      responses:
+        "201":
+          description: Approval requested
+  /api/orgs/{orgId}/ai/approvals/{approvalId}/decide:
+    post:
+      summary: Decide an AI enforcement approval (human approval)
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: approvalId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AiApprovalDecisionRequest"
+      responses:
+        "200":
+          description: Approval decision recorded
   /scim/v2/{orgId}/ServiceProviderConfig:
     get:
       summary: SCIM service provider config
@@ -2161,3 +2785,255 @@ components:
           type: array
           items:
             type: object
+    AiAssetCreateRequest:
+      type: object
+      required: [name, assetKind]
+      properties:
+        name:
+          type: string
+        assetKind:
+          type: string
+        vendor:
+          type: string
+        environment:
+          type: string
+        discoverySource:
+          type: string
+        ownerEmail:
+          type: string
+        ownerName:
+          type: string
+        sanctioned:
+          type: boolean
+        fingerprint:
+          type: string
+        dataClasses:
+          type: array
+          items:
+            type: string
+        capabilities:
+          type: array
+          items:
+            type: string
+    AiAssetUpdateRequest:
+      type: object
+      properties:
+        name:
+          type: string
+        vendor:
+          type: string
+        environment:
+          type: string
+        ownerEmail:
+          type: ["string", "null"]
+        ownerName:
+          type: ["string", "null"]
+        sanctioned:
+          type: boolean
+        state:
+          type: string
+        dataClasses:
+          type: array
+          items:
+            type: string
+        capabilities:
+          type: array
+          items:
+            type: string
+    AiAssetAssessRequest:
+      type: object
+      properties:
+        reason:
+          type: string
+    AiMcpServerCreateRequest:
+      type: object
+      required: [name, endpoint]
+      properties:
+        name:
+          type: string
+        endpoint:
+          type: string
+        transport:
+          type: string
+        authRequired:
+          type: boolean
+        tools:
+          type: array
+          items:
+            type: string
+        dataClasses:
+          type: array
+          items:
+            type: string
+        discoverySource:
+          type: string
+    AiMcpServerUpdateRequest:
+      type: object
+      properties:
+        name:
+          type: string
+        endpoint:
+          type: string
+        transport:
+          type: string
+        authRequired:
+          type: boolean
+        approvalStatus:
+          type: string
+          enum: [pending, approved, denied, revoked]
+        tools:
+          type: array
+          items:
+            type: string
+        approvedTools:
+          type: array
+          items:
+            type: string
+        dataClasses:
+          type: array
+          items:
+            type: string
+    AiPolicyCreateRequest:
+      type: object
+      required: [name, policyType]
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+        policyType:
+          type: string
+          enum: [prompt_injection, jailbreak, sensitive_data, tool_call, mcp_access, intent, access, rate, custom]
+        enabled:
+          type: boolean
+        enforcementMode:
+          type: string
+          enum: [monitor, warn, redact, block]
+        severity:
+          type: string
+          enum: [high, medium, low]
+        rules:
+          type: object
+    AiPolicyUpdateRequest:
+      type: object
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+        enabled:
+          type: boolean
+        enforcementMode:
+          type: string
+          enum: [monitor, warn, redact, block]
+        severity:
+          type: string
+          enum: [high, medium, low]
+        rules:
+          type: object
+    AiTraceIngestRequest:
+      type: object
+      required: [traceRef, steps]
+      properties:
+        traceRef:
+          type: string
+        assetId:
+          type: string
+        actorType:
+          type: string
+          enum: [agent, user, service, unknown]
+        actorRef:
+          type: string
+        intent:
+          type: string
+        status:
+          type: string
+          enum: [in_progress, completed, failed, blocked, unknown]
+        startedAt:
+          type: integer
+        endedAt:
+          type: integer
+        summary:
+          type: string
+        steps:
+          type: array
+          items:
+            type: object
+            properties:
+              stepType:
+                type: string
+              name:
+                type: string
+              target:
+                type: string
+              direction:
+                type: string
+              occurredAt:
+                type: integer
+              evidence:
+                type: object
+    AiInspectionIngestRequest:
+      type: object
+      required: [direction, content]
+      properties:
+        assetId:
+          type: string
+        traceRef:
+          type: string
+        direction:
+          type: string
+          enum: [prompt, response, tool_call, tool_result, mcp_call, file_upload]
+        contentType:
+          type: string
+          enum: [text, json, markdown, code, other]
+        content:
+          type: string
+        source:
+          type: string
+    AiIncidentInvestigateRequest:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [open, investigating, contained, resolved, closed]
+        assigneeUserId:
+          type: ["string", "null"]
+        note:
+          type: string
+    AiGatewayUpdateRequest:
+      type: object
+      properties:
+        mode:
+          type: string
+          enum: [monitor, enforce]
+        mcpDenyByDefault:
+          type: boolean
+        requireMcpAuth:
+          type: boolean
+        allowBlocking:
+          type: boolean
+    AiApprovalRequest:
+      type: object
+      required: [action, targetType, targetId]
+      properties:
+        action:
+          type: string
+          enum: [block, redact, restrict, quarantine, revoke_mcp, disable_asset]
+        targetType:
+          type: string
+          enum: [asset, trace, inspection, incident, mcp_server, policy]
+        targetId:
+          type: string
+        reason:
+          type: string
+        expiresAt:
+          type: integer
+    AiApprovalDecisionRequest:
+      type: object
+      required: [decision]
+      properties:
+        decision:
+          type: string
+          enum: [approved, denied]
+        note:
+          type: string

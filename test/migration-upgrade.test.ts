@@ -12,7 +12,8 @@ const MIGRATION_0007 = readFileSync("migrations/0007_admin_chat_audit_billing.sq
 const MIGRATION_0008 = readFileSync("migrations/0008_organization_mfa_enforcement.sql", "utf8");
 const MIGRATION_0009 = readFileSync("migrations/0009_scim_group_role_mappings.sql", "utf8");
 const MIGRATION_0010 = readFileSync("migrations/0010_scim_manual_role_overrides.sql", "utf8");
-const ALL_MIGRATIONS = [MIGRATION_0001, MIGRATION_0002, MIGRATION_0003, MIGRATION_0004, MIGRATION_0005, MIGRATION_0006, MIGRATION_0007, MIGRATION_0008, MIGRATION_0009, MIGRATION_0010];
+const MIGRATION_0011 = readFileSync("migrations/0011_ai_security.sql", "utf8");
+const ALL_MIGRATIONS = [MIGRATION_0001, MIGRATION_0002, MIGRATION_0003, MIGRATION_0004, MIGRATION_0005, MIGRATION_0006, MIGRATION_0007, MIGRATION_0008, MIGRATION_0009, MIGRATION_0010, MIGRATION_0011];
 
 function createDatabase(apply: string[] = [MIGRATION_0001]) {
 	const db = new DatabaseSync(":memory:");
@@ -573,6 +574,115 @@ describe("migration 0008 organization MFA enforcement", () => {
 			db.prepare("UPDATE organizations SET require_mfa = 1 WHERE id = 'o1'").run();
 			expect(db.prepare("SELECT require_mfa FROM organizations WHERE id = 'o1'").get()).toEqual({ require_mfa: 1 });
 			expect(() => db.prepare("UPDATE organizations SET require_mfa = 2 WHERE id = 'o1'").run()).toThrow();
+			expect(integrity(db)).toBe("ok");
+			expect(foreignKeyViolations(db)).toEqual([]);
+		} finally {
+			db.close();
+		}
+	});
+});
+
+describe("migration 0011 AI security platform", () => {
+	it("creates organization-scoped AI security tables with tenant isolation and dedupe guards", () => {
+		const db = createDatabase(ALL_MIGRATIONS);
+		try {
+			seedRealisticData(db);
+			const now = 1_800_000_000;
+			expect(tableNames(db)).toEqual(expect.arrayContaining([
+				"ai_assets",
+				"ai_security_findings",
+				"ai_mcp_servers",
+				"ai_traces",
+				"ai_trace_steps",
+				"ai_inspections",
+				"ai_policies",
+				"ai_incidents",
+				"ai_incident_history",
+				"ai_gateway_config",
+				"ai_enforcement_approvals"
+			]));
+			expect(columnNames(db, "organizations")).toEqual(expect.arrayContaining(["ai_security_retention_days"]));
+			expect(db.prepare("SELECT ai_security_retention_days FROM organizations WHERE id = 'o1'").get()).toEqual({ ai_security_retention_days: 180 });
+			expect(() => db.prepare("UPDATE organizations SET ai_security_retention_days = 0 WHERE id = 'o1'").run()).toThrow();
+			expect(() => db.prepare("UPDATE organizations SET ai_security_retention_days = 4000 WHERE id = 'o1'").run()).toThrow();
+
+			// AI assets are unique per organization and fingerprint.
+			db.prepare("INSERT INTO ai_assets (id, organization_id, fingerprint, name, asset_kind, first_seen_at, last_seen_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+				.run("aiasset1", "o1", "agent:one", "Agent One", "ai_agent", now, now, now, now);
+			expect(() => db.prepare("INSERT INTO ai_assets (id, organization_id, fingerprint, name, asset_kind, first_seen_at, last_seen_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+				.run("aiasset-dup", "o1", "agent:one", "Agent Dup", "ai_agent", now, now, now, now)).toThrow();
+			expect(() => db.prepare("INSERT INTO ai_assets (id, organization_id, fingerprint, name, asset_kind, first_seen_at, last_seen_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+				.run("aiasset-bad-kind", "o1", "agent:bad", "Bad", "not_a_kind", now, now, now, now)).toThrow();
+
+			// Findings must reference an asset in the same organization.
+			db.prepare("INSERT INTO ai_security_findings (id, organization_id, asset_id, rule_id, category, title, severity, first_seen_at, last_seen_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+				.run("aifind1", "o1", "aiasset1", "AI-SHADOW-001", "posture", "Shadow AI", "high", now, now, now, now);
+			expect(() => db.prepare("INSERT INTO ai_security_findings (id, organization_id, asset_id, rule_id, category, title, severity, first_seen_at, last_seen_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+				.run("aifind-x", "o2", "aiasset1", "AI-SHADOW-001", "posture", "Cross tenant", "high", now, now, now, now)).toThrow();
+			expect(() => db.prepare("INSERT INTO ai_security_findings (id, organization_id, asset_id, rule_id, category, title, severity, first_seen_at, last_seen_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+				.run("aifind-dup", "o1", "aiasset1", "AI-SHADOW-001", "posture", "Duplicate rule", "high", now, now, now, now)).toThrow();
+
+			// MCP servers are unique per organization and endpoint.
+			db.prepare("INSERT INTO ai_mcp_servers (id, organization_id, name, endpoint, first_seen_at, last_seen_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+				.run("mcp1", "o1", "GitHub MCP", "https://mcp.example.test/github", now, now, now, now);
+			expect(() => db.prepare("INSERT INTO ai_mcp_servers (id, organization_id, name, endpoint, first_seen_at, last_seen_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+				.run("mcp-dup", "o1", "Duplicate", "https://mcp.example.test/github", now, now, now, now)).toThrow();
+
+			// Traces are unique per organization and reference, steps per trace and index.
+			db.prepare("INSERT INTO ai_traces (id, organization_id, trace_ref, started_at, created_at) VALUES (?, ?, ?, ?, ?)")
+				.run("trace1", "o1", "trace-ref-1", now, now);
+			expect(() => db.prepare("INSERT INTO ai_traces (id, organization_id, trace_ref, started_at, created_at) VALUES (?, ?, ?, ?, ?)")
+				.run("trace-dup", "o1", "trace-ref-1", now, now)).toThrow();
+			db.prepare("INSERT INTO ai_trace_steps (id, organization_id, trace_id, step_index, step_type, name, occurred_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+				.run("step1", "o1", "trace1", 0, "tool_call", "delete_repo", now);
+			expect(() => db.prepare("INSERT INTO ai_trace_steps (id, organization_id, trace_id, step_index, step_type, name, occurred_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+				.run("step-dup", "o1", "trace1", 0, "tool_call", "dup", now)).toThrow();
+			expect(() => db.prepare("INSERT INTO ai_trace_steps (id, organization_id, trace_id, step_index, step_type, name, occurred_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+				.run("step-cross", "o2", "trace1", 1, "tool_call", "cross", now)).toThrow();
+
+			// Inspections are idempotent per organization.
+			db.prepare("INSERT INTO ai_inspections (id, organization_id, idempotency_key, direction, severity, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+				.run("insp1", "o1", "idem-key-0001", "prompt", "high", now);
+			expect(() => db.prepare("INSERT INTO ai_inspections (id, organization_id, idempotency_key, direction, severity, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+				.run("insp-dup", "o1", "idem-key-0001", "prompt", "high", now)).toThrow();
+			expect(() => db.prepare("INSERT INTO ai_inspections (id, organization_id, idempotency_key, direction, severity, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+				.run("insp-bad-dir", "o1", "idem-key-0002", "not_a_direction", "high", now)).toThrow();
+
+			// Policies are unique per organization and validated.
+			db.prepare("INSERT INTO ai_policies (id, organization_id, name, policy_type, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
+				.run("pol1", "o1", "Block prompt injection", "prompt_injection", now, now);
+			expect(() => db.prepare("INSERT INTO ai_policies (id, organization_id, name, policy_type, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
+				.run("pol-dup", "o1", "Block prompt injection", "prompt_injection", now, now)).toThrow();
+			expect(() => db.prepare("INSERT INTO ai_policies (id, organization_id, name, policy_type, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
+				.run("pol-bad", "o1", "Bad type", "not_a_type", now, now)).toThrow();
+
+			// Only one active incident per organization and dedupe key.
+			db.prepare("INSERT INTO ai_incidents (id, organization_id, dedupe_key, title, category, severity, first_seen_at, last_seen_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+				.run("inc1", "o1", "prompt-injection:asset1", "Injection attempt", "prompt_injection", "high", now, now, now, now);
+			expect(() => db.prepare("INSERT INTO ai_incidents (id, organization_id, dedupe_key, title, category, severity, first_seen_at, last_seen_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+				.run("inc-dup", "o1", "prompt-injection:asset1", "Duplicate", "prompt_injection", "high", now, now, now, now)).toThrow();
+			db.prepare("UPDATE ai_incidents SET status = 'resolved' WHERE id = 'inc1'").run();
+			expect(() => db.prepare("INSERT INTO ai_incidents (id, organization_id, dedupe_key, title, category, severity, first_seen_at, last_seen_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+				.run("inc2", "o1", "prompt-injection:asset1", "Reopened", "prompt_injection", "high", now, now, now, now)).not.toThrow();
+			db.prepare("INSERT INTO ai_incident_history (id, organization_id, incident_id, action, created_at) VALUES (?, ?, ?, ?, ?)")
+				.run("inch1", "o1", "inc1", "opened", now);
+			expect(() => db.prepare("INSERT INTO ai_incident_history (id, organization_id, incident_id, action, created_at) VALUES (?, ?, ?, ?, ?)")
+				.run("inch-bad", "o1", "inc1", "not_an_action", now)).toThrow();
+
+			// Gateway configuration is one row per organization.
+			db.prepare("INSERT INTO ai_gateway_config (organization_id, created_at, updated_at) VALUES (?, ?, ?)").run("o1", now, now);
+			expect(() => db.prepare("INSERT INTO ai_gateway_config (organization_id, created_at, updated_at) VALUES (?, ?, ?)").run("o1", now, now)).toThrow();
+
+			// Enforcement approvals are organization scoped and validated.
+			db.prepare("INSERT INTO ai_enforcement_approvals (id, organization_id, action, target_type, target_id, requested_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+				.run("appr1", "o1", "block", "asset", "aiasset1", now, now, now);
+			expect(() => db.prepare("INSERT INTO ai_enforcement_approvals (id, organization_id, action, target_type, target_id, requested_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+				.run("appr-bad", "o1", "not_an_action", "asset", "aiasset1", now, now, now)).toThrow();
+
+			// Deleting the organization cascades AI security rows.
+			expect(db.prepare("DELETE FROM organizations WHERE id = 'o1'").run().meta.changes).toBe(1);
+			expect(db.prepare("SELECT COUNT(*) AS count FROM ai_assets WHERE organization_id = 'o1'").get()).toEqual({ count: 0 });
+			expect(db.prepare("SELECT COUNT(*) AS count FROM ai_incidents WHERE organization_id = 'o1'").get()).toEqual({ count: 0 });
 			expect(integrity(db)).toBe("ok");
 			expect(foreignKeyViolations(db)).toEqual([]);
 		} finally {

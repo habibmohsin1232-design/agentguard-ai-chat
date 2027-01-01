@@ -5,8 +5,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-describe("backup schema compatibility for migration 0010", () => {
-  it("keeps schema version 8 when manual override columns are present", () => {
+describe("backup schema compatibility for recent migrations", () => {
+  it("reports the current schema version when recent migration columns and tables are present", () => {
     const directory = mkdtempSync(join(tmpdir(), "agentguard-v10-backup-test-"));
     try {
       const path = createLocalDatabase(join(directory, "source.sqlite"));
@@ -19,7 +19,10 @@ describe("backup schema compatibility for migration 0010", () => {
       } finally {
         db.close();
       }
-      expect(inspectSqliteDatabase(path).schemaVersion).toBe(8);
+      const inspection = inspectSqliteDatabase(path);
+      expect(inspection.schemaVersion).toBe(9);
+      expect(inspection.tables).toContain("ai_assets");
+      expect(inspection.tables).toContain("ai_enforcement_approvals");
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }

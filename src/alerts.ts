@@ -62,6 +62,26 @@ const ALERT_EVENTS: Record<string, { severity: SecurityAlertSeverity; summary: s
 	"monitoring.incident_opened": {
 		severity: "warning",
 		summary: "A monitoring incident was opened."
+	},
+	"ai.incident_opened": {
+		severity: "warning",
+		summary: "An AI security incident was opened."
+	},
+	"ai.trace_high_risk": {
+		severity: "critical",
+		summary: "A high-risk AI agent workflow was observed."
+	},
+	"ai.inspection_flagged": {
+		severity: "warning",
+		summary: "An AI prompt, response, or tool call was flagged by inspection."
+	},
+	"ai.enforcement_applied": {
+		severity: "critical",
+		summary: "An AI security gateway enforcement action was recorded."
+	},
+	"ai.shadow_ai_detected": {
+		severity: "warning",
+		summary: "Unapproved shadow AI usage was detected."
 	}
 };
 

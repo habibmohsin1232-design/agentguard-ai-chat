@@ -53,6 +53,35 @@ import {
 	updateMonitoringAsset,
 	updateMonitoringConfig
 } from "./monitoring";
+import {
+	aiSecurityStatus,
+	assessAiAsset,
+	createAiAsset,
+	createAiMcpServer,
+	deleteAiAsset,
+	deleteAiMcpServer,
+	getAiAsset,
+	getAiMcpServer,
+	listAiAssets,
+	listAiFindings,
+	listAiMcpServers,
+	shadowAiSummary,
+	updateAiAsset,
+	updateAiMcpServer
+} from "./ai-inventory";
+import { createAiPolicy, deleteAiPolicy, getAiPolicy, listAiPolicies, updateAiPolicy } from "./ai-policies";
+import { createAiTrace, deleteAiTrace, getAiTrace, ingestAiTrace, listAiTraces } from "./ai-tracing";
+import { getAiIncident, getAiIncidentForensics, investigateAiIncident, listAiIncidents } from "./ai-incidents";
+import {
+	decideAiApproval,
+	getAiGateway,
+	getAiInspection,
+	ingestAiInspection,
+	listAiApprovals,
+	listAiInspections,
+	requestAiApproval,
+	updateAiGatewayConfig
+} from "./ai-runtime";
 import { createScimToken, handleScimRequest, listScimGroupsForOrg, listScimTokens, removeScimGroupRoleMapping, revokeScimToken, setScimGroupRoleMapping } from "./scim";
 import {
 	can,
@@ -2328,6 +2357,220 @@ async function organizationRoute(request: Request, env: Env, url: URL, parts: st
 		}
 		return fail("Not found", 404);
 	}
+	if (endpoint === "ai") {
+		const resource = parts[4] ?? "";
+		if (resource === "status" && parts.length === 5 && request.method === "GET") {
+			const auth = await requireRole(env, request, orgId, "ai:read");
+			if (auth instanceof Response) return auth;
+			return aiSecurityStatus(env, orgId);
+		}
+		if (resource === "assets" && parts.length === 5) {
+			if (request.method === "GET") {
+				const auth = await requireRole(env, request, orgId, "ai:read");
+				if (auth instanceof Response) return auth;
+				return listAiAssets(request, env, orgId);
+			}
+			if (request.method === "POST") {
+				const auth = await requireRole(env, request, orgId, "ai:manage");
+				if (auth instanceof Response) return auth;
+				const step = requireStepUp(auth.session);
+				if (step) return step;
+				const limit = await rateLimitedResponse(env, request, "ai-asset", auth.session.user.id, 30);
+				if (limit) return limit;
+				return createAiAsset(request, env, orgId, auth.session);
+			}
+			return fail("Method not allowed", 405);
+		}
+		if (resource === "assets" && parts.length === 6) {
+			if (request.method === "GET") {
+				const auth = await requireRole(env, request, orgId, "ai:read");
+				if (auth instanceof Response) return auth;
+				return getAiAsset(env, orgId, parts[5]);
+			}
+			const auth = await requireRole(env, request, orgId, "ai:manage");
+			if (auth instanceof Response) return auth;
+			const step = requireStepUp(auth.session);
+			if (step) return step;
+			if (request.method === "PATCH") return updateAiAsset(request, env, orgId, parts[5], auth.session);
+			if (request.method === "DELETE") return deleteAiAsset(env, orgId, parts[5], auth.session);
+			return fail("Method not allowed", 405);
+		}
+		if (resource === "assets" && parts.length === 7 && parts[6] === "assess" && request.method === "POST") {
+			const auth = await requireRole(env, request, orgId, "ai:manage");
+			if (auth instanceof Response) return auth;
+			const step = requireStepUp(auth.session);
+			if (step) return step;
+			return assessAiAsset(env, orgId, parts[5], auth.session);
+		}
+		if (resource === "findings" && parts.length === 5 && request.method === "GET") {
+			const auth = await requireRole(env, request, orgId, "ai:read");
+			if (auth instanceof Response) return auth;
+			return listAiFindings(request, env, orgId);
+		}
+		if (resource === "shadow" && parts.length === 5 && request.method === "GET") {
+			const auth = await requireRole(env, request, orgId, "ai:read");
+			if (auth instanceof Response) return auth;
+			return shadowAiSummary(env, orgId);
+		}
+		if (resource === "mcp" && parts.length === 5) {
+			if (request.method === "GET") {
+				const auth = await requireRole(env, request, orgId, "ai:read");
+				if (auth instanceof Response) return auth;
+				return listAiMcpServers(env, orgId);
+			}
+			if (request.method === "POST") {
+				const auth = await requireRole(env, request, orgId, "ai:manage");
+				if (auth instanceof Response) return auth;
+				const step = requireStepUp(auth.session);
+				if (step) return step;
+				const limit = await rateLimitedResponse(env, request, "ai-mcp", auth.session.user.id, 30);
+				if (limit) return limit;
+				return createAiMcpServer(request, env, orgId, auth.session);
+			}
+			return fail("Method not allowed", 405);
+		}
+		if (resource === "mcp" && parts.length === 6) {
+			if (request.method === "GET") {
+				const auth = await requireRole(env, request, orgId, "ai:read");
+				if (auth instanceof Response) return auth;
+				return getAiMcpServer(env, orgId, parts[5]);
+			}
+			const auth = await requireRole(env, request, orgId, "ai:manage");
+			if (auth instanceof Response) return auth;
+			const step = requireStepUp(auth.session);
+			if (step) return step;
+			if (request.method === "PATCH") return updateAiMcpServer(request, env, orgId, parts[5], auth.session);
+			if (request.method === "DELETE") return deleteAiMcpServer(env, orgId, parts[5], auth.session);
+			return fail("Method not allowed", 405);
+		}
+		if (resource === "traces" && parts.length === 5) {
+			if (request.method === "GET") {
+				const auth = await requireRole(env, request, orgId, "ai:read");
+				if (auth instanceof Response) return auth;
+				return listAiTraces(request, env, orgId);
+			}
+			if (request.method === "POST") {
+				const auth = await requireRole(env, request, orgId, "ai:manage");
+				if (auth instanceof Response) return auth;
+				const step = requireStepUp(auth.session);
+				if (step) return step;
+				return createAiTrace(request, env, orgId, auth.session);
+			}
+			return fail("Method not allowed", 405);
+		}
+		if (resource === "traces" && parts.length === 6) {
+			if (request.method === "GET") {
+				const auth = await requireRole(env, request, orgId, "ai:read");
+				if (auth instanceof Response) return auth;
+				return getAiTrace(env, orgId, parts[5]);
+			}
+			const auth = await requireRole(env, request, orgId, "ai:manage");
+			if (auth instanceof Response) return auth;
+			const step = requireStepUp(auth.session);
+			if (step) return step;
+			if (request.method === "DELETE") return deleteAiTrace(env, orgId, parts[5], auth.session);
+			return fail("Method not allowed", 405);
+		}
+		if (resource === "inspections" && parts.length === 5 && request.method === "GET") {
+			const auth = await requireRole(env, request, orgId, "ai:read");
+			if (auth instanceof Response) return auth;
+			return listAiInspections(request, env, orgId);
+		}
+		if (resource === "inspections" && parts.length === 6 && request.method === "GET") {
+			const auth = await requireRole(env, request, orgId, "ai:read");
+			if (auth instanceof Response) return auth;
+			return getAiInspection(env, orgId, parts[5]);
+		}
+		if (resource === "policies" && parts.length === 5) {
+			if (request.method === "GET") {
+				const auth = await requireRole(env, request, orgId, "ai:read");
+				if (auth instanceof Response) return auth;
+				return listAiPolicies(env, orgId);
+			}
+			if (request.method === "POST") {
+				const auth = await requireRole(env, request, orgId, "ai:manage");
+				if (auth instanceof Response) return auth;
+				const step = requireStepUp(auth.session);
+				if (step) return step;
+				return createAiPolicy(request, env, orgId, auth.session);
+			}
+			return fail("Method not allowed", 405);
+		}
+		if (resource === "policies" && parts.length === 6) {
+			if (request.method === "GET") {
+				const auth = await requireRole(env, request, orgId, "ai:read");
+				if (auth instanceof Response) return auth;
+				return getAiPolicy(env, orgId, parts[5]);
+			}
+			const auth = await requireRole(env, request, orgId, "ai:manage");
+			if (auth instanceof Response) return auth;
+			const step = requireStepUp(auth.session);
+			if (step) return step;
+			if (request.method === "PATCH") return updateAiPolicy(request, env, orgId, parts[5], auth.session);
+			if (request.method === "DELETE") return deleteAiPolicy(env, orgId, parts[5], auth.session);
+			return fail("Method not allowed", 405);
+		}
+		if (resource === "incidents" && parts.length === 5 && request.method === "GET") {
+			const auth = await requireRole(env, request, orgId, "ai:read");
+			if (auth instanceof Response) return auth;
+			return listAiIncidents(request, env, orgId);
+		}
+		if (resource === "incidents" && parts.length === 6 && request.method === "GET") {
+			const auth = await requireRole(env, request, orgId, "ai:read");
+			if (auth instanceof Response) return auth;
+			return getAiIncident(env, orgId, parts[5]);
+		}
+		if (resource === "incidents" && parts.length === 7 && parts[6] === "investigate" && request.method === "POST") {
+			const auth = await requireRole(env, request, orgId, "ai:manage");
+			if (auth instanceof Response) return auth;
+			const step = requireStepUp(auth.session);
+			if (step) return step;
+			return investigateAiIncident(request, env, orgId, parts[5], auth.session);
+		}
+		if (resource === "incidents" && parts.length === 7 && parts[6] === "forensics" && request.method === "GET") {
+			const auth = await requireRole(env, request, orgId, "ai:read");
+			if (auth instanceof Response) return auth;
+			return getAiIncidentForensics(env, orgId, parts[5]);
+		}
+		if (resource === "gateway" && parts.length === 5) {
+			if (request.method === "GET") {
+				const auth = await requireRole(env, request, orgId, "ai:read");
+				if (auth instanceof Response) return auth;
+				return getAiGateway(env, orgId);
+			}
+			if (request.method === "PATCH") {
+				const auth = await requireRole(env, request, orgId, "ai:enforce");
+				if (auth instanceof Response) return auth;
+				const step = requireStepUp(auth.session);
+				if (step) return step;
+				return updateAiGatewayConfig(request, env, orgId, auth.session);
+			}
+			return fail("Method not allowed", 405);
+		}
+		if (resource === "approvals" && parts.length === 5) {
+			if (request.method === "GET") {
+				const auth = await requireRole(env, request, orgId, "ai:read");
+				if (auth instanceof Response) return auth;
+				return listAiApprovals(request, env, orgId);
+			}
+			if (request.method === "POST") {
+				const auth = await requireRole(env, request, orgId, "ai:manage");
+				if (auth instanceof Response) return auth;
+				const step = requireStepUp(auth.session);
+				if (step) return step;
+				return requestAiApproval(request, env, orgId, auth.session);
+			}
+			return fail("Method not allowed", 405);
+		}
+		if (resource === "approvals" && parts.length === 7 && parts[6] === "decide" && request.method === "POST") {
+			const auth = await requireRole(env, request, orgId, "ai:enforce");
+			if (auth instanceof Response) return auth;
+			const step = requireStepUp(auth.session);
+			if (step) return step;
+			return decideAiApproval(request, env, orgId, parts[5], auth.session);
+		}
+		return fail("Not found", 404);
+	}
 	if (parts.length === 3) {
 		if (request.method === "GET") {
 			const auth = await requireRole(env, request, orgId, "org:read");
@@ -2597,6 +2840,8 @@ export async function handlePlatformRequest(request: Request, env: Env, context?
 		if (pathname === "/api/invitations/accept" && request.method === "POST") return acceptInvitation(request, env);
 		if (pathname === "/api/session" && request.method === "GET") return sessionInfo(request, env);
 		if (pathname === "/api/monitoring/ingest" && request.method === "POST") return ingestMonitoringObservation(request, env, context);
+		if (pathname === "/api/ai/ingest" && request.method === "POST") return ingestAiInspection(request, env);
+		if (pathname === "/api/ai/traces" && request.method === "POST") return ingestAiTrace(request, env);
 	if (pathname === "/api/billing/stripe/webhook" && request.method === "POST") return stripeWebhook(request, env);
 		if (pathname === "/api/account/mfa" && request.method === "GET") {
 			const session = await requireSession(request, env);

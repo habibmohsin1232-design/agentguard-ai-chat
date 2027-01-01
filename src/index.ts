@@ -2,6 +2,7 @@ import { handlePlatformRequest } from "./platform";
 import { runScheduledMaintenance } from "./lifecycle";
 import { runScheduledMonitoring } from "./monitoring";
 import { runScheduledContractExpiry } from "./contracts";
+import { runScheduledAiSecurity } from "./ai-runtime";
 import { processSecurityOutbox } from "./outbox";
 import type { Env } from "./types";
 
@@ -64,6 +65,11 @@ export default {
 					await runScheduledContractExpiry(env, now);
 				} catch (error) {
 					logScheduledFailure("scheduled_contract_expiry_failed", error);
+				}
+				try {
+					await runScheduledAiSecurity(env, now);
+				} catch (error) {
+					logScheduledFailure("scheduled_ai_security_failed", error);
 				}
 			}
 			try {
