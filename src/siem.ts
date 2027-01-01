@@ -172,7 +172,9 @@ export async function deliverSiemWebhook(
 				"User-Agent": "AgentGuard-Global-SIEM/1.0",
 				"X-AgentGuard-Event": payload.event,
 				"X-AgentGuard-Timestamp": timestamp,
-				"X-AgentGuard-Signature": `sha256=${signature}`
+				"X-AgentGuard-Signature": `sha256=${signature}`,
+				"Idempotency-Key": payload.id,
+				"X-AgentGuard-Delivery-Id": payload.id
 			},
 			body,
 			redirect: "error",

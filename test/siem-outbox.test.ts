@@ -424,3 +424,80 @@ describe("security event outbox organization scoping", () => {
 		}
 	});
 });
+
+
+describe("SIEM outbox lease fencing and idempotency", () => {
+	it("uses an atomic claim when two processors race for one pending event", async () => {
+		const { test, org, owner, ownerSession } = await setup();
+		try {
+			const base = `/api/orgs/${org.id}`;
+			const call = (path: string, body?: unknown, method?: string) =>
+				handlePlatformRequest(apiRequest(path, { session: ownerSession, method, body }), test.env, test.ctx as never);
+			expect((await call(`${base}/siem`, { url: SIEM_URL, secret: SIEM_SECRET, subscribedEvents: ["*"], enabled: true }, "PUT")).status).toBe(200);
+			test.db.execute("DELETE FROM security_event_outbox WHERE organization_id = ?", org.id);
+			await recordAuditEvent(test.env, org.id, owner.id, "monitoring.incident_opened", { incident_id: "race-1" });
+			const row = test.db.query<{ id: string; created_at: number }>("SELECT id, created_at FROM security_event_outbox WHERE organization_id = ? AND event_type = 'monitoring.incident_opened'", org.id)[0];
+			const captures: Headers[] = [];
+			const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+				captures.push(new Headers(init?.headers));
+				return new Response(null, { status: 204 });
+			});
+			vi.stubGlobal("fetch", fetchMock);
+			const [first, second] = await Promise.all([
+				processSecurityOutbox(test.env, { now: row.created_at, organizationId: org.id }),
+				processSecurityOutbox(test.env, { now: row.created_at, organizationId: org.id })
+			]);
+			expect(first.processed + second.processed).toBe(1);
+			expect(fetchMock).toHaveBeenCalledTimes(1);
+			expect(captures[0].get("idempotency-key")).toBe(row.id);
+			expect(test.db.query<{ status: string; lease_token: string | null }>("SELECT status, lease_token FROM security_event_outbox WHERE id = ?", row.id)[0]).toEqual({ status: "delivered", lease_token: null });
+		} finally {
+			test.cleanup();
+		}
+	});
+
+	it("prevents a stale worker from finalizing after a later processor reclaims the lease", async () => {
+		const { test, org, owner, ownerSession } = await setup();
+		try {
+			const base = `/api/orgs/${org.id}`;
+			const call = (path: string, body?: unknown, method?: string) =>
+				handlePlatformRequest(apiRequest(path, { session: ownerSession, method, body }), test.env, test.ctx as never);
+			expect((await call(`${base}/siem`, { url: SIEM_URL, secret: SIEM_SECRET, subscribedEvents: ["*"], enabled: true }, "PUT")).status).toBe(200);
+			test.db.execute("DELETE FROM security_event_outbox WHERE organization_id = ?", org.id);
+			await recordAuditEvent(test.env, org.id, owner.id, "monitoring.incident_opened", { incident_id: "stale-1" });
+			const row = test.db.query<{ id: string; created_at: number }>("SELECT id, created_at FROM security_event_outbox WHERE organization_id = ? AND event_type = 'monitoring.incident_opened'", org.id)[0];
+			let releaseFirst!: () => void;
+			let markFirstStarted!: () => void;
+			const firstStarted = new Promise<void>(resolve => { markFirstStarted = resolve; });
+			const firstGate = new Promise<void>(resolve => { releaseFirst = resolve; });
+			const captures: Headers[] = [];
+			let requests = 0;
+			const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+				requests++;
+				captures.push(new Headers(init?.headers));
+				if (requests === 1) {
+					markFirstStarted();
+					await firstGate;
+				}
+				return new Response(null, { status: 204 });
+			});
+			vi.stubGlobal("fetch", fetchMock);
+			const staleRun = processSecurityOutbox(test.env, { now: row.created_at, organizationId: org.id });
+			await firstStarted;
+			const reclaimedAt = row.created_at + 91;
+			const newRun = await processSecurityOutbox(test.env, { now: reclaimedAt, organizationId: org.id });
+			releaseFirst();
+			const staleSummary = await staleRun;
+			expect(newRun.delivered).toBe(1);
+			expect(staleSummary.delivered).toBe(0);
+			expect(fetchMock).toHaveBeenCalledTimes(2);
+			expect(captures[0].get("idempotency-key")).toBe(row.id);
+			expect(captures[1].get("idempotency-key")).toBe(row.id);
+			expect(test.db.query<{ status: string; delivered_at: number; attempts: number; lease_token: string | null }>("SELECT status, delivered_at, attempts, lease_token FROM security_event_outbox WHERE id = ?", row.id)[0]).toEqual({
+				status: "delivered", delivered_at: reclaimedAt, attempts: 2, lease_token: null
+			});
+		} finally {
+			test.cleanup();
+		}
+	});
+});

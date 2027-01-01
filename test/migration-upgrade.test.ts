@@ -13,7 +13,8 @@ const MIGRATION_0008 = readFileSync("migrations/0008_organization_mfa_enforcemen
 const MIGRATION_0009 = readFileSync("migrations/0009_scim_group_role_mappings.sql", "utf8");
 const MIGRATION_0010 = readFileSync("migrations/0010_scim_manual_role_overrides.sql", "utf8");
 const MIGRATION_0011 = readFileSync("migrations/0011_ai_security.sql", "utf8");
-const ALL_MIGRATIONS = [MIGRATION_0001, MIGRATION_0002, MIGRATION_0003, MIGRATION_0004, MIGRATION_0005, MIGRATION_0006, MIGRATION_0007, MIGRATION_0008, MIGRATION_0009, MIGRATION_0010, MIGRATION_0011];
+const MIGRATION_0012 = readFileSync("migrations/0012_tenant_integrity_and_siem_leases.sql", "utf8");
+const ALL_MIGRATIONS = [MIGRATION_0001, MIGRATION_0002, MIGRATION_0003, MIGRATION_0004, MIGRATION_0005, MIGRATION_0006, MIGRATION_0007, MIGRATION_0008, MIGRATION_0009, MIGRATION_0010, MIGRATION_0011, MIGRATION_0012];
 
 function createDatabase(apply: string[] = [MIGRATION_0001]) {
 	const db = new DatabaseSync(":memory:");
@@ -726,6 +727,43 @@ describe("migration 0009 SCIM group role mappings", () => {
 				.run("o1", "group-1", "analyst", "u1", now, now)).toThrow();
 			db.prepare("DELETE FROM scim_groups WHERE organization_id = 'o1' AND group_id = 'group-1'").run();
 			expect(db.prepare("SELECT COUNT(*) AS count FROM scim_group_role_mappings WHERE organization_id = 'o1'").get()).toEqual({ count: 0 });
+			expect(integrity(db)).toBe("ok");
+			expect(foreignKeyViolations(db)).toEqual([]);
+		} finally {
+			db.close();
+		}
+	});
+});
+
+
+describe("migration 0012 tenant integrity and SIEM leases", () => {
+	it("rejects cross-organization parent and member references without breaking valid tenants", () => {
+		const db = createDatabase(ALL_MIGRATIONS);
+		try {
+			seedRealisticData(db);
+			const now = 1_800_000_000;
+			expect(columnNames(db, "security_event_outbox")).toContain("lease_token");
+			expect(triggerNames(db)).toEqual(expect.arrayContaining([
+				"tenant_guard_sessions_active_org_insert",
+				"tenant_guard_sessions_active_org_update",
+				"tenant_guard_chat_messages_parent_insert",
+				"tenant_guard_monitoring_incident_history_parent_insert",
+				"tenant_guard_ai_incident_history_parent_insert",
+				"tenant_guard_ai_enforcement_approvals_references_insert"
+			]));
+			expect(() => db.prepare("UPDATE sessions SET active_org_id = 'o2' WHERE id = 's1'").run()).toThrow(/tenant_mismatch/);
+			expect(() => db.prepare("INSERT INTO invitations (id, organization_id, email, role, invited_by, token_hash, created_at, expires_at) VALUES ('bad-invite', 'o1', 'x@example.test', 'viewer', 'u3', 'bad-invite-token', ?, ?)").run(now, now + 1000)).toThrow(/tenant_mismatch/);
+			expect(() => db.prepare("INSERT INTO assessments (id, organization_id, created_by, outcome, severity, findings_json, rule_version, created_at) VALUES ('bad-assessment', 'o1', 'u3', 'inconclusive', 'low', '{}', '1', ?)").run(now)).toThrow(/tenant_mismatch/);
+			expect(() => db.prepare("INSERT INTO chat_conversations (id, organization_id, user_id, title, created_at, updated_at, expires_at) VALUES ('bad-chat', 'o1', 'u3', 'Cross-tenant', ?, ?, ?)").run(now, now, now + 1000)).toThrow(/tenant_mismatch/);
+			expect(() => db.prepare("INSERT INTO sso_identities (id, user_id, organization_id, issuer, subject, email, created_at, last_login_at) VALUES ('bad-sso', 'u3', 'o1', 'https://idp.example.test', 'cross-org-subject', 'other-owner@example.test', ?, ?)").run(now, now)).toThrow(/tenant_mismatch/);
+			expect(() => db.prepare("INSERT INTO security_event_outbox (id, organization_id, actor_user_id, event_type, created_at, available_at) VALUES ('bad-outbox', 'o1', 'u3', 'auth.login', ?, ?)").run(now, now)).toThrow(/tenant_mismatch/);
+			db.prepare("INSERT INTO monitoring_assets (id, organization_id, name, asset_type, ingest_token_prefix, ingest_token_hash, created_by, created_at, updated_at) VALUES ('asset-tenant-1', 'o1', 'Tenant One', 'ai_agent', 'prefix1', 'tenant-hash-1', 'u1', ?, ?)").run(now, now);
+			db.prepare("INSERT INTO monitoring_observations (id, organization_id, asset_id, idempotency_key, observed_at, received_at, source, observation_type, summary, outcome, severity, risk_score) VALUES ('obs-tenant-1', 'o1', 'asset-tenant-1', 'tenant-idem-0001', ?, ?, 'collector', 'health_check', 'Healthy', 'no_configuration_risks_detected', 'low', 0)").run(now, now);
+			db.prepare("INSERT INTO monitoring_incidents (id, organization_id, asset_id, dedupe_key, title, description, severity, first_seen_at, last_seen_at, last_observation_id, created_at, updated_at) VALUES ('inc-tenant-1', 'o1', 'asset-tenant-1', 'tenant-key-1', 'Tenant incident', '', 'low', ?, ?, 'obs-tenant-1', ?, ?)").run(now, now, now, now);
+			expect(() => db.prepare("INSERT INTO monitoring_incident_history (id, organization_id, incident_id, actor_user_id, action, created_at) VALUES ('bad-history', 'o2', 'inc-tenant-1', 'u3', 'opened', ?)").run(now)).toThrow(/tenant_mismatch/);
+			db.prepare("INSERT INTO ai_assets (id, organization_id, fingerprint, name, asset_kind, first_seen_at, last_seen_at, created_by, created_at, updated_at) VALUES ('ai-tenant-1', 'o1', 'fp-tenant-1', 'Tenant AI', 'ai_agent', ?, ?, 'u1', ?, ?)").run(now, now, now, now);
+			expect(() => db.prepare("INSERT INTO ai_traces (id, organization_id, trace_ref, asset_id, started_at, created_at) VALUES ('bad-trace', 'o2', 'trace-cross-org', 'ai-tenant-1', ?, ?)").run(now, now)).toThrow(/tenant_mismatch/);
+			expect(() => db.prepare("INSERT INTO ai_incidents (id, organization_id, dedupe_key, title, category, severity, asset_id, first_seen_at, last_seen_at, created_at, updated_at) VALUES ('bad-ai-incident', 'o2', 'cross-org', 'Bad', 'other', 'low', 'ai-tenant-1', ?, ?, ?, ?)").run(now, now, now, now)).toThrow(/tenant_mismatch/);
 			expect(integrity(db)).toBe("ok");
 			expect(foreignKeyViolations(db)).toEqual([]);
 		} finally {

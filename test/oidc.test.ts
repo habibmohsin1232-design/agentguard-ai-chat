@@ -174,7 +174,12 @@ describe("OIDC discovery, PKCE, JWKS, and token verification", () => {
 		expect(await verifyIdToken(await signWith({ iss: "https://other.example.test" }), [rsaJwk], expected)).toBeNull();
 		expect(await verifyIdToken(await signWith({ aud: "other-client" }), [rsaJwk], expected)).toBeNull();
 		expect(await verifyIdToken(await signWith({ sub: "" }), [rsaJwk], expected)).toBeNull();
-		expect(await verifyIdToken(await signWith({ aud: ["other", "agentguard-client"] }), [rsaJwk], expected)).toMatchObject({ sub: "subject-123" });
+		expect(await verifyIdToken(await signWith({ aud: ["other", "agentguard-client"], azp: "agentguard-client" }), [rsaJwk], expected)).toMatchObject({ sub: "subject-123" });
+		expect(await verifyIdToken(await signWith({ aud: ["other", "agentguard-client"] }), [rsaJwk], expected)).toBeNull();
+		expect(await verifyIdToken(await signWith({ aud: ["other", "agentguard-client"], azp: "other" }), [rsaJwk], expected)).toBeNull();
+		expect(await verifyIdToken(await signWith({ aud: ["agentguard-client", 42], azp: "agentguard-client" }), [rsaJwk], expected)).toBeNull();
+		expect(await verifyIdToken(await signWith({ azp: "other" }), [rsaJwk], expected)).toBeNull();
+		expect(await verifyIdToken("x".repeat(128 * 1024 + 1), [rsaJwk], expected)).toBeNull();
 		expect(await verifyIdToken("not-a-jwt", [rsaJwk], expected)).toBeNull();
 	});
 });
@@ -347,5 +352,17 @@ describe("SSO configuration and OIDC login flow", () => {
 		} finally {
 			test.cleanup();
 		}
+	});
+});
+
+
+describe("OIDC response size bounds", () => {
+	it("rejects oversized discovery responses before parsing", async () => {
+		const fetchMock = vi.fn(async () => new Response("{}", {
+			headers: { "content-type": "application/json", "content-length": String(512 * 1024 + 1) }
+		}));
+		vi.stubGlobal("fetch", fetchMock);
+		expect(await discoverOidc("https://idp.example.test")).toBeNull();
+		expect(fetchMock).toHaveBeenCalledTimes(1);
 	});
 });

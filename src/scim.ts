@@ -51,14 +51,15 @@ export interface ScimAuth {
 
 export async function authenticateScimToken(request: Request, env: Env, orgId: string): Promise<ScimAuth | null> {
 	const header = request.headers.get("authorization");
-	if (!header || !header.startsWith("Bearer ")) return null;
-	const token = header.slice(7).trim();
+	const bearer = header ? /^Bearer\s+([^\s]+)$/i.exec(header.trim()) : null;
+	if (!bearer) return null;
+	const token = bearer[1];
 	if (!/^ags_[A-Za-z0-9_-]{1,20}_[A-Za-z0-9_-]{20,120}$/.test(token)) return null;
 	const row = await env.DB.prepare(
 		"SELECT id, organization_id, role FROM scim_tokens WHERE token_hash = ? AND organization_id = ? AND revoked_at IS NULL"
 	).bind(await sha256(token), orgId).first<{ id: string; organization_id: string; role: "analyst" | "viewer" }>();
 	if (!row) return null;
-	await env.DB.prepare("UPDATE scim_tokens SET last_used_at = ? WHERE id = ?").bind(nowSeconds(), row.id).run();
+	await env.DB.prepare("UPDATE scim_tokens SET last_used_at = ? WHERE id = ? AND organization_id = ? AND revoked_at IS NULL").bind(nowSeconds(), row.id, orgId).run();
 	return { tokenId: row.id, organizationId: row.organization_id, role: row.role };
 }
 
@@ -186,7 +187,7 @@ async function syncScimGroupRoles(
 		}
 		if (!effective || effective === membership.role) continue;
 		const update = await env.DB.prepare(
-			"UPDATE organization_members SET role = ? WHERE organization_id = ? AND user_id = ? AND role = ? AND role != 'owner'"
+			"UPDATE organization_members SET role = ? WHERE organization_id = ? AND user_id = ? AND role = ? AND role != 'owner' AND COALESCE(manual_role_override, 0) = 0 AND COALESCE(role_override, 0) = 0 AND COALESCE(manual_override, 0) = 0"
 		).bind(effective, orgId, userId, membership.role).run();
 		if ((update.meta.changes ?? 0) !== 1) continue;
 		changes.push({ user_id: userId, previous_role: membership.role, role: effective });

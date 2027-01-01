@@ -75,6 +75,44 @@ export function configuredIssuer(value: unknown): string | null {
 	return issuer.length <= 2048 ? issuer : null;
 }
 
+async function readResponseTextLimited(response: Response, maxBytes: number): Promise<string | null> {
+	const declaredLength = Number(response.headers.get("content-length"));
+	if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+		await response.body?.cancel().catch(() => undefined);
+		return null;
+	}
+	if (!response.body) return "";
+	const reader = response.body.getReader();
+	const chunks: Uint8Array[] = [];
+	let total = 0;
+	try {
+		while (true) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			if (!value) continue;
+			total += value.byteLength;
+			if (total > maxBytes) {
+				await reader.cancel().catch(() => undefined);
+				return null;
+			}
+			chunks.push(value);
+		}
+	} finally {
+		reader.releaseLock();
+	}
+	const bytes = new Uint8Array(total);
+	let offset = 0;
+	for (const chunk of chunks) {
+		bytes.set(chunk, offset);
+		offset += chunk.byteLength;
+	}
+	try {
+		return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+	} catch {
+		return null;
+	}
+}
+
 async function fetchJsonLimited(url: string, init?: RequestInit): Promise<{ ok: boolean; status: number; body: JsonRecord | null }> {
 	const controller = new AbortController();
 	const timeout = setTimeout(() => controller.abort(), OIDC_TIMEOUT_MS);
@@ -85,8 +123,8 @@ async function fetchJsonLimited(url: string, init?: RequestInit): Promise<{ ok: 
 			signal: controller.signal,
 			headers: { Accept: "application/json", ...(init?.headers ?? {}) }
 		});
-		const text = await response.text();
-		if (text.length > OIDC_MAX_BYTES) return { ok: false, status: 502, body: null };
+		const text = await readResponseTextLimited(response, OIDC_MAX_BYTES);
+		if (text === null) return { ok: false, status: 502, body: null };
 		let parsed: unknown = null;
 		try { parsed = JSON.parse(text); } catch { parsed = null; }
 		return { ok: response.ok, status: response.status, body: isRecord(parsed) ? parsed : null };
@@ -147,7 +185,7 @@ export async function exchangeOidcCode(
 		body: body.toString()
 	});
 	if (!result.ok || !result.body || typeof result.body.id_token !== "string") return null;
-	return result.body.id_token;
+	return result.body.id_token.length <= 128 * 1024 ? result.body.id_token : null;
 }
 
 function decodeJsonSegment(segment: string): JsonRecord | null {
@@ -182,6 +220,7 @@ export async function verifyIdToken(
 	jwks: JsonRecord[],
 	expected: { issuer: string; clientId: string; nonce: string; now?: number }
 ): Promise<OidcClaims | null> {
+	if (typeof idToken !== "string" || idToken.length === 0 || idToken.length > 128 * 1024) return null;
 	const parts = idToken.split(".");
 	if (parts.length !== 3) return null;
 	const header = decodeJsonSegment(parts[0]);
@@ -218,11 +257,17 @@ export async function verifyIdToken(
 	if (!verified) return null;
 	const now = expected.now ?? Math.floor(Date.now() / 1000);
 	if (configuredIssuer(claims.iss) !== configuredIssuer(expected.issuer)) return null;
-	const audience = Array.isArray(claims.aud) ? claims.aud.filter((item): item is string => typeof item === "string") : typeof claims.aud === "string" ? [claims.aud] : [];
-	if (!audience.includes(expected.clientId)) return null;
+	const audience = typeof claims.aud === "string"
+		? [claims.aud]
+		: Array.isArray(claims.aud) && claims.aud.length > 0 && claims.aud.length <= 10 && claims.aud.every(item => typeof item === "string" && item.length > 0 && item.length <= 2048)
+			? claims.aud as string[]
+			: [];
+	if (!audience.length || !audience.includes(expected.clientId)) return null;
+	if (audience.length > 1 && claims.azp !== expected.clientId) return null;
+	if (claims.azp !== undefined && claims.azp !== expected.clientId) return null;
 	if (typeof claims.exp !== "number" || !Number.isFinite(claims.exp) || claims.exp <= now) return null;
 	if (typeof claims.iat !== "number" || !Number.isFinite(claims.iat) || claims.iat > now + 300) return null;
-	if (typeof claims.nbf === "number" && claims.nbf > now + 60) return null;
+	if (claims.nbf !== undefined && (typeof claims.nbf !== "number" || !Number.isFinite(claims.nbf) || claims.nbf > now + 60)) return null;
 	if (typeof claims.nonce !== "string" || !expected.nonce || !constantTimeEqual(new TextEncoder().encode(claims.nonce), new TextEncoder().encode(expected.nonce))) return null;
 	if (typeof claims.sub !== "string" || !claims.sub.trim() || claims.sub.length > 255) return null;
 	return {

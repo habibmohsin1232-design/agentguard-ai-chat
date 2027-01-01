@@ -156,4 +156,64 @@ describe("SCIM manual role override protection", () => {
       test.cleanup();
     }
   });
+  it("keeps a manual change made while SCIM role synchronization is in flight", async () => {
+    const { test, org, ownerSession } = await setup();
+    const originalPrepareMethod = test.db.prepare;
+    const originalPrepare = test.db.prepare.bind(test.db);
+    try {
+      const call = (path: string, body?: unknown, method?: string) =>
+        handlePlatformRequest(apiRequest(path, { session: ownerSession, method, body }), test.env, test.ctx as never);
+      const scim = (token: string, path: string, body?: unknown, method?: string) =>
+        handlePlatformRequest(apiRequest(path, {
+          method,
+          body,
+          headers: { Authorization: `Bearer ${token}` },
+          origin: false
+        }), test.env, test.ctx as never);
+
+      const token = (await (await call(`/api/orgs/${org.id}/scim-tokens`, { name: "IdP", role: "analyst" })).json() as { value: string }).value;
+      const base = `/scim/v2/${org.id}`;
+      const user = await (await scim(token, `${base}/Users`, { userName: "race.user@example.test", displayName: "Race User" }, "POST")).json() as { id: string };
+      const group = await (await scim(token, `${base}/Groups`, {
+        displayName: "Race Admins",
+        members: [{ value: user.id }]
+      }, "POST")).json() as { id: string };
+      await call(`/api/orgs/${org.id}/scim-groups/${group.id}/role-mapping`, { role: "admin" }, "PUT");
+      expect(test.db.query<{ role: string }>("SELECT role FROM organization_members WHERE organization_id = ? AND user_id = ?", org.id, user.id)[0].role).toBe("admin");
+
+      let raced = false;
+      const database = test.db as unknown as { prepare: (sql: string) => any };
+      database.prepare = (sql: string) => {
+        const statement = originalPrepare(sql);
+        if (!raced && sql.includes("UPDATE organization_members SET role = ?") && sql.includes("COALESCE(manual_role_override, 0) = 0")) {
+          return {
+            bind: (...values: unknown[]) => ({
+              run: async () => {
+                raced = true;
+                test.db.execute(
+                  "UPDATE organization_members SET role = 'viewer', manual_role_override = 1 WHERE organization_id = ? AND user_id = ?",
+                  org.id, user.id
+                );
+                return statement.bind(...values).run();
+              }
+            })
+          };
+        }
+        return statement;
+      };
+
+      const updated = await scim(token, `${base}/Groups/${group.id}`, {
+        Operations: [{ op: "remove", path: `members[value eq "${user.id}"]` }]
+      }, "PATCH");
+      expect(updated.status).toBe(200);
+      expect(raced).toBe(true);
+      expect(test.db.query<{ role: string; manual_role_override: number }>(
+        "SELECT role, manual_role_override FROM organization_members WHERE organization_id = ? AND user_id = ?", org.id, user.id
+      )[0]).toEqual({ role: "viewer", manual_role_override: 1 });
+    } finally {
+      (test.db as unknown as { prepare: typeof test.db.prepare }).prepare = originalPrepareMethod;
+      test.cleanup();
+    }
+  });
+
 });
