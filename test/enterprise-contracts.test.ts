@@ -202,6 +202,17 @@ describe("enterprise contracts, entitlements, and usage metering", () => {
         Math.floor(Date.now() / 1000), Math.floor(Date.now() / 1000), ownerId, Math.floor(Date.now() / 1000), Math.floor(Date.now() / 1000)
       )).toThrow(/entitlement_limit_exceeded/);
 
+      // AI runtime telemetry creates a linked inventory mirror for the monitoring asset.
+      // Allow one AI inspection and one monitoring observation in this contract test.
+      expect((await call(ownerSession, `/api/orgs/${org.id}/contract`, { ...validContract, assetLimit: 2, observationMonthlyLimit: 2 }, "PUT")).status).toBe(200);
+      const aiInspection = await handlePlatformRequest(apiRequest("/api/ai/ingest", {
+        body: { direction: "prompt", content: "Summarize the approved weekly status report.", source: "gateway" },
+        headers: { Authorization: `Bearer ${asset.ingestToken}`, "Idempotency-Key": "contract-ai-inspection-0001" },
+        origin: false
+      }), test.env, test.ctx as never);
+      expect(aiInspection.status).toBe(201);
+      expect(test.db.query<{ count: number }>("SELECT COUNT(*) AS count FROM ai_assets WHERE organization_id = ? AND monitoring_asset_id = ?", org.id, asset.asset.id)[0].count).toBe(1);
+
       // Assessment monthly limit with concurrent requests: exactly one succeeds.
       const configBody = { config: SAFE_CONFIG };
       const [assessA, assessB] = await Promise.all([
@@ -230,7 +241,7 @@ describe("enterprise contracts, entitlements, and usage metering", () => {
       expect(usageAfterMirror.metrics.assets).toMatchObject({ used: 2, limit: 2 });
       const secondObservation = await ingest("contract-obs-0002", "203.0.113.22");
       expect(secondObservation.status).toBe(402);
-      expect(test.db.query<{ total: number }>("SELECT COALESCE(SUM(quantity), 0) AS total FROM organization_usage_events WHERE organization_id = ? AND metric = 'monitoring_observations'", org.id)[0].total).toBe(1);
+      expect(test.db.query<{ total: number }>("SELECT COALESCE(SUM(quantity), 0) AS total FROM organization_usage_events WHERE organization_id = ? AND metric = 'monitoring_observations'", org.id)[0].total).toBe(2);
       // Idempotent replay of the first observation still deduplicates without extra usage.
       const replay = await ingest("contract-obs-0001", "203.0.113.23");
       expect(replay.status).toBe(200);
@@ -244,7 +255,7 @@ describe("enterprise contracts, entitlements, and usage metering", () => {
       expect(summary.metrics.seats).toMatchObject({ used: 3, limit: 3, remaining: 0, overLimit: true });
       expect(summary.metrics.assets).toMatchObject({ used: 2, limit: 2, remaining: 0, overLimit: true });
       expect(summary.metrics.assessments).toMatchObject({ used: 1, limit: 1, remaining: 0, overLimit: true });
-      expect(summary.metrics.monitoringObservations).toMatchObject({ used: 1, limit: 1, remaining: 0, overLimit: true });
+      expect(summary.metrics.monitoringObservations).toMatchObject({ used: 2, limit: 2, remaining: 0, overLimit: true });
 
       // Suspended and expired contracts block all metered operations and new seats/assets.
       expect((await call(ownerSession, `/api/orgs/${org.id}/contract`, { ...validContract, status: "suspended", seatLimit: 10 }, "PUT")).status).toBe(200);
@@ -261,7 +272,7 @@ describe("enterprise contracts, entitlements, and usage metering", () => {
       expect(await (await call(ownerSession, `/api/orgs/${org.id}/contract`)).json()).toMatchObject({ configured: false, usage: { status: "unmanaged" } });
       expect((await call(adminSession, `/api/orgs/${org.id}/assessments`, configBody, "POST")).status).toBe(201);
       expect(test.db.query<{ count: number }>("SELECT COUNT(*) AS count FROM audit_logs WHERE organization_id = ? AND event_type = 'contract.removed'", org.id)[0].count).toBe(1);
-      expect(test.db.query<{ count: number }>("SELECT COUNT(*) AS count FROM organization_usage_events WHERE organization_id = ?", org.id)[0].count).toBe(2);
+      expect(test.db.query<{ count: number }>("SELECT COUNT(*) AS count FROM organization_usage_events WHERE organization_id = ?", org.id)[0].count).toBe(3);
     } finally {
       test.cleanup();
     }
