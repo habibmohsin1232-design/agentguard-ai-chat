@@ -1,6 +1,7 @@
 import type { Env, SessionContext } from "./types";
 import { asString, fail, json, nowSeconds, readJsonBody } from "./http";
 import { recordAuditEvent } from "./audit";
+import { redactSecrets } from "./siem";
 import { clampScore, highestSeverity, parseLimit, parseStringArray, severityRank } from "./ai-shared";
 import { publicAiAsset, publicAiFinding, type AiAssetRow, type AiFindingRow } from "./ai-inventory";
 import { publicAiTrace, type AiTraceRow, type AiTraceStepRow } from "./ai-tracing";
@@ -55,6 +56,11 @@ export interface AiIncidentHistoryRow {
 
 const INCIDENT_COLUMNS = "id, organization_id, dedupe_key, title, description, category, severity, status, asset_id, trace_ref, risk_score, assignee_user_id, first_seen_at, last_seen_at, occurrence_count, created_by, created_at, updated_at";
 const HISTORY_COLUMNS = "id, organization_id, incident_id, actor_user_id, action, from_status, to_status, note, created_at";
+
+function redactIncidentText(value: string): string {
+	const redacted = redactSecrets(value);
+	return typeof redacted === "string" ? redacted : "[REDACTED]";
+}
 
 export function publicAiIncident(row: AiIncidentRow) {
 	return {
@@ -111,7 +117,7 @@ export async function upsertAiIncident(
 	options: { actorId?: string | null; now?: number; queueOutbox?: boolean } = {}
 ): Promise<{ id: string; opened: boolean; status: string; severity: string; occurrenceCount: number }> {
 	const now = options.now ?? nowSeconds();
-	const dedupeKey = input.dedupeKey.slice(0, 120);
+	const dedupeKey = redactIncidentText(input.dedupeKey).slice(0, 120);
 	const riskScore = clampScore(input.riskScore ?? severityRank(input.severity) * 30);
 	const active = await env.DB.prepare(
 		`SELECT ${INCIDENT_COLUMNS} FROM ai_incidents WHERE organization_id = ? AND dedupe_key = ? AND status IN ('open', 'investigating', 'contained')`
@@ -124,7 +130,7 @@ export async function upsertAiIncident(
 			).bind(now, severity, riskScore, now, active.id, orgId),
 			env.DB.prepare(
 				`INSERT INTO ai_incident_history (${HISTORY_COLUMNS}) VALUES (?, ?, ?, NULL, 'observed', ?, ?, ?, ?)`
-			).bind(crypto.randomUUID(), orgId, active.id, active.status, active.status, `Observed again (${input.title})`.slice(0, 1000), now)
+			).bind(crypto.randomUUID(), orgId, active.id, active.status, active.status, `Observed again (${redactIncidentText(input.title)})`.slice(0, 1000), now)
 		]);
 		return { id: active.id, opened: false, status: active.status, severity, occurrenceCount: active.occurrence_count + 1 };
 	}
@@ -133,10 +139,10 @@ export async function upsertAiIncident(
 		await env.DB.batch([
 			env.DB.prepare(
 				`INSERT INTO ai_incidents (${INCIDENT_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, NULL, ?, ?, 1, ?, ?, ?)`
-			).bind(id, orgId, dedupeKey, input.title.slice(0, 200), (input.description ?? "").slice(0, 1000), input.category, input.severity, input.assetId ?? null, input.traceRef ?? null, riskScore, now, now, options.actorId ?? null, now, now),
+			).bind(id, orgId, dedupeKey, redactIncidentText(input.title).slice(0, 200), redactIncidentText(input.description ?? "").slice(0, 1000), input.category, input.severity, input.assetId ?? null, input.traceRef ? redactIncidentText(input.traceRef) : null, riskScore, now, now, options.actorId ?? null, now, now),
 			env.DB.prepare(
 				`INSERT INTO ai_incident_history (${HISTORY_COLUMNS}) VALUES (?, ?, ?, ?, 'opened', NULL, 'open', ?, ?)`
-			).bind(crypto.randomUUID(), orgId, id, options.actorId ?? null, input.title.slice(0, 1000), now)
+			).bind(crypto.randomUUID(), orgId, id, options.actorId ?? null, redactIncidentText(input.title).slice(0, 1000), now)
 		]);
 	} catch {
 		// A concurrent transaction may have opened the same dedupe key first.
@@ -199,7 +205,8 @@ export async function investigateAiIncident(request: Request, env: Env, orgId: s
 	if (!incident) return fail("Incident not found", 404);
 	const input = await readJsonBody(request);
 	if (input instanceof Response) return input;
-	const note = input.note === undefined ? null : asString(input.note, 1000);
+	const noteInput = input.note === undefined ? null : asString(input.note, 1000);
+	const note = noteInput === null ? null : redactIncidentText(noteInput);
 	if (input.note !== undefined && note === null) return fail("note must be 1 to 1000 characters", 400);
 	const now = nowSeconds();
 	const statements = [];
