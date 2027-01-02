@@ -270,7 +270,7 @@ describe("staging readiness configuration checks", () => {
 	it("blocks a deployment config that omits the minute cron needed for outbox delivery", () => {
 		const directory = tempDirectory();
 		const configPath = validConfigFile(directory);
-		const config = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, unknown>;
+		const config = parseJsonc(readFileSync(configPath, "utf8")) as Record<string, unknown>;
 		delete config.triggers;
 		writeFileSync(configPath, JSON.stringify(config));
 		const report = runStagingReadiness({
