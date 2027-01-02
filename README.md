@@ -21,8 +21,8 @@ AgentGuard Global is a Cloudflare Workers platform for read-only AI-agent securi
 - SIEM webhook integration with HTTPS-only SSRF protections, encrypted signing secret, HMAC request signatures, secret redaction, signed test delivery, stable delivery IDs, and receiver-side idempotency headers.
 - Optional Cloudflare AI Gateway with automatic Workers AI fallback.
 - Customer-managed read-only AI discovery collector ingestion with organization-scoped credentials, stable-fingerprint upserts, secret-redacted metadata, and default shadow-AI classification.
-- Scheduled maintenance every 15 minutes: expired sessions, password resets, invitations, MFA challenges, OIDC states, rate-limit records, old outbox rows, and expired chat history for all organizations including inactive and removed users. Chat history is also removed when a member is removed.
-- Enterprise data governance: organization data export, manual expired-data purge, retention settings, member management, and governance status.
+- Scheduled maintenance every 15 minutes: expired sessions, password resets, invitations, MFA challenges, OIDC states, rate-limit records, old outbox rows, expired chat history, monitoring evidence, and organization-configured AI security evidence retention. AI evidence cleanup removes old inspections/traces and only resolved findings, closed incidents, and decided approvals; active incidents, pending approvals, assets, and policies are retained.
+- Enterprise data governance: organization data export including bounded AI security evidence, manual and scheduled retention purge, separate assessment/chat/monitoring/AI retention settings, member management, and governance status.
 - Read-only assessments with retention, export, deletion, and deterministic rule results.
 - Append-only organization audit log with pagination and export. Signed audit archives with SHA-256 digest, HMAC-SHA256 signature, 500-event/512 KiB limits, unique windows, overlap trigger, and append-only triggers.
 - Persistent per-user/per-organization chat with configurable retention.
