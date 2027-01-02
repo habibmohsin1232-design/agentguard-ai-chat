@@ -2,6 +2,8 @@
 
 AgentGuard Global is a Cloudflare Workers platform for read-only AI-agent security assessments, organization-scoped reports, and defensive AI security guidance. It uses Cloudflare D1, Workers AI, and optional Cloudflare AI Gateway. Assessment configuration is analyzed in memory; only sanitized findings and summaries are persisted.
 
+**Production release gate:** use [the Production Launch Runbook](docs/PRODUCTION_RUNBOOK.md) before provisioning or deploying any live environment. This repository does not contain a production D1 identifier or production secrets, and the runbook's remote checks must pass before release.
+
 ## Implemented platform features
 
 - Email/password accounts with PBKDF2-HMAC-SHA-256 password hashes and hashed session, reset, invitation, MFA challenge, API key, and SCIM tokens. Secure `__Host-` cookies with `HttpOnly`, `Secure`, `SameSite=Strict`, and `Path=/`.
