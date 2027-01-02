@@ -90,7 +90,7 @@ export function redactSecrets(value: unknown): unknown {
 			.replace(/\bxox[baprs]-[A-Za-z0-9-]{15,}\b/gi, "[REDACTED]")
 			.replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, "[REDACTED]")
 			.replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, "Bearer [REDACTED]")
-			.replace(/\b(?:api[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|password)\s*[:=]\s*["']?[^\s"',;]{8,}/gi, "[REDACTED]");
+			.replace(/\b(?:api[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|token|secret|credential|authorization|password)\s*[:=]\s*["']?[^\s"',;]{8,}/gi, "[REDACTED]");
 	}
 	return value;
 }
