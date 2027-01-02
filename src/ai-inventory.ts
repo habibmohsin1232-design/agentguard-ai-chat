@@ -314,6 +314,15 @@ function assetKindForMonitoringType(type: string): string {
 	return map[type] ?? "other";
 }
 
+function redactAiText(value: string): string {
+	const redacted = redactSecrets(value);
+	return typeof redacted === "string" ? redacted : "[REDACTED]";
+}
+
+function redactAiStrings(values: string[]): string[] {
+	return values.map(redactAiText);
+}
+
 function sanitizeMetadata(input: unknown): string | null {
 	if (input === undefined) return "{}";
 	if (typeof input !== "object" || input === null || Array.isArray(input)) return null;
@@ -372,18 +381,21 @@ export async function ingestDiscoveredAiAssets(request: Request, env: Env): Prom
 	const fingerprints = new Set<string>();
 	for (const entry of input.assets) {
 		if (!isRecord(entry)) return fail("Each discovered asset must be a JSON object", 400);
-		const name = asString(entry.name, 120);
-		if (!name) return fail("Each asset requires a name of 1 to 120 characters", 400);
+		const nameInput = asString(entry.name, 120);
+		if (!nameInput) return fail("Each asset requires a name of 1 to 120 characters", 400);
+		const name = redactAiText(nameInput);
 		const assetKind = asString(entry.assetKind, 40);
 		if (!assetKind || !(AI_ASSET_KINDS as readonly string[]).includes(assetKind)) return fail("assetKind is invalid", 400);
 		const fingerprint = asString(entry.fingerprint, 200);
 		if (!fingerprint || !/^[A-Za-z0-9._:-]{1,200}$/.test(fingerprint)) return fail("fingerprint must be a stable opaque identifier of 1 to 200 characters", 400);
+		if (redactAiText(fingerprint) !== fingerprint) return fail("fingerprint must not contain credential-like values", 400);
 		if (fingerprint.startsWith("monitoring-asset:")) return fail("The monitoring-asset fingerprint prefix is reserved", 400);
 		if (fingerprints.has(fingerprint)) return fail("A discovery batch cannot contain duplicate fingerprints", 400);
 		fingerprints.add(fingerprint);
 
-		const vendor = entry.vendor === undefined || entry.vendor === "" ? "" : asString(entry.vendor, 120);
-		if (vendor === null) return fail("vendor must be 120 characters or fewer", 400);
+		const vendorInput = entry.vendor === undefined || entry.vendor === "" ? "" : asString(entry.vendor, 120);
+		if (vendorInput === null) return fail("vendor must be 120 characters or fewer", 400);
+		const vendor = redactAiText(vendorInput);
 		const environment = entry.environment === undefined ? collector.environment : asString(entry.environment, 20);
 		if (!environment || !(AI_ENVIRONMENTS as readonly string[]).includes(environment)) return fail("environment is invalid", 400);
 		const discoverySource = entry.discoverySource === undefined ? defaultSource : asString(entry.discoverySource, 30);
@@ -394,13 +406,16 @@ export async function ingestDiscoveredAiAssets(request: Request, env: Env): Prom
 			if (!validEmail(entry.ownerEmail)) return fail("ownerEmail is invalid", 400);
 			ownerEmail = entry.ownerEmail.trim().toLowerCase();
 		}
-		const ownerName = entry.ownerName === undefined || entry.ownerName === null || entry.ownerName === "" ? null : asString(entry.ownerName, 120);
-		if (entry.ownerName !== undefined && entry.ownerName !== null && entry.ownerName !== "" && ownerName === null) return fail("ownerName is invalid", 400);
+		const ownerNameInput = entry.ownerName === undefined || entry.ownerName === null || entry.ownerName === "" ? null : asString(entry.ownerName, 120);
+		if (entry.ownerName !== undefined && entry.ownerName !== null && entry.ownerName !== "" && ownerNameInput === null) return fail("ownerName is invalid", 400);
+		const ownerName = ownerNameInput === null ? null : redactAiText(ownerNameInput);
 
-		const dataClasses = readStringArrayField(entry, "dataClasses", { maxItems: 30, maxLength: 80 });
-		if (dataClasses === null) return fail("dataClasses must be an array of at most 30 short strings", 400);
-		const capabilities = readStringArrayField(entry, "capabilities", { maxItems: 30, maxLength: 80 });
-		if (capabilities === null) return fail("capabilities must be an array of at most 30 short strings", 400);
+		const dataClassesInput = readStringArrayField(entry, "dataClasses", { maxItems: 30, maxLength: 80 });
+		if (dataClassesInput === null) return fail("dataClasses must be an array of at most 30 short strings", 400);
+		const dataClasses = redactAiStrings(dataClassesInput);
+		const capabilitiesInput = readStringArrayField(entry, "capabilities", { maxItems: 30, maxLength: 80 });
+		if (capabilitiesInput === null) return fail("capabilities must be an array of at most 30 short strings", 400);
+		const capabilities = redactAiStrings(capabilitiesInput);
 		const metadataJson = sanitizeMetadata(entry.metadata);
 		if (metadataJson === null) return fail("metadata must be a JSON object of at most 16 KB", 400);
 
@@ -578,25 +593,29 @@ export async function listAiAssets(request: Request, env: Env, orgId: string): P
 export async function createAiAsset(request: Request, env: Env, orgId: string, session: SessionContext): Promise<Response> {
 	const input = await readJsonBody(request);
 	if (input instanceof Response) return input;
-	const name = asString(input.name, 120);
-	if (!name) return fail("name of 1 to 120 characters is required", 400);
+	const nameInput = asString(input.name, 120);
+	if (!nameInput) return fail("name of 1 to 120 characters is required", 400);
+	const name = redactAiText(nameInput);
 	const assetKind = asString(input.assetKind, 40);
 	if (!assetKind || !(AI_ASSET_KINDS as readonly string[]).includes(assetKind)) return fail("assetKind is invalid", 400);
 	const fingerprint = asString(input.fingerprint, 200) ?? `${assetKind}:${name}`.slice(0, 200);
+	if (redactAiText(fingerprint) !== fingerprint) return fail("fingerprint must not contain credential-like values", 400);
 	if (fingerprint.startsWith("monitoring-asset:")) return fail("The monitoring-asset fingerprint prefix is reserved", 400);
 	const environment = input.environment === undefined ? "production" : asString(input.environment, 20);
 	if (!environment || !(AI_ENVIRONMENTS as readonly string[]).includes(environment)) return fail("environment is invalid", 400);
 	const discoverySource = input.discoverySource === undefined ? "manual" : asString(input.discoverySource, 20);
 	if (!discoverySource || !(AI_DISCOVERY_SOURCES as readonly string[]).includes(discoverySource)) return fail("discoverySource is invalid", 400);
-	const vendor = input.vendor === undefined ? "" : asString(input.vendor, 120);
-	if (vendor === null) return fail("vendor must be 1 to 120 characters", 400);
+	const vendorInput = input.vendor === undefined ? "" : asString(input.vendor, 120);
+	if (vendorInput === null) return fail("vendor must be 1 to 120 characters", 400);
+	const vendor = redactAiText(vendorInput);
 	let ownerEmail: string | null = null;
 	if (input.ownerEmail !== undefined && input.ownerEmail !== null && input.ownerEmail !== "") {
 		if (!validEmail(input.ownerEmail)) return fail("ownerEmail is invalid", 400);
 		ownerEmail = input.ownerEmail.trim().toLowerCase();
 	}
-	const ownerName = input.ownerName === undefined ? null : asString(input.ownerName, 120);
-	if (input.ownerName !== undefined && input.ownerName !== null && ownerName === null) return fail("ownerName must be 1 to 120 characters", 400);
+	const ownerNameInput = input.ownerName === undefined ? null : asString(input.ownerName, 120);
+	if (input.ownerName !== undefined && input.ownerName !== null && ownerNameInput === null) return fail("ownerName must be 1 to 120 characters", 400);
+	const ownerName = ownerNameInput === null ? null : redactAiText(ownerNameInput);
 	const sanctioned = input.sanctioned === undefined ? false : input.sanctioned;
 	if (typeof sanctioned !== "boolean") return fail("sanctioned must be a boolean", 400);
 	if (sanctioned) {
@@ -607,10 +626,12 @@ export async function createAiAsset(request: Request, env: Env, orgId: string, s
 			return fail("Only an organization owner or admin can approve an AI asset", 403);
 		}
 	}
-	const dataClasses = readStringArrayField(input, "dataClasses");
-	if (dataClasses === null) return fail("dataClasses must be an array of strings", 400);
-	const capabilities = readStringArrayField(input, "capabilities");
-	if (capabilities === null) return fail("capabilities must be an array of strings", 400);
+	const dataClassesInput = readStringArrayField(input, "dataClasses");
+	if (dataClassesInput === null) return fail("dataClasses must be an array of strings", 400);
+	const dataClasses = redactAiStrings(dataClassesInput);
+	const capabilitiesInput = readStringArrayField(input, "capabilities");
+	if (capabilitiesInput === null) return fail("capabilities must be an array of strings", 400);
+	const capabilities = redactAiStrings(capabilitiesInput);
 	const metadataJson = sanitizeMetadata(input.metadata);
 	if (metadataJson === null) return fail("metadata must be a JSON object of at most 16 KB", 400);
 
@@ -662,15 +683,15 @@ export async function updateAiAsset(request: Request, env: Env, orgId: string, a
 
 	let name = asset.name;
 	if (input.name !== undefined) {
-		const next = asString(input.name, 120);
-		if (!next) return fail("name must be 1 to 120 characters", 400);
-		name = next;
+		const nextInput = asString(input.name, 120);
+		if (!nextInput) return fail("name must be 1 to 120 characters", 400);
+		name = redactAiText(nextInput);
 	}
 	let vendor = asset.vendor;
 	if (input.vendor !== undefined) {
-		const next = input.vendor === "" ? "" : asString(input.vendor, 120);
-		if (next === null) return fail("vendor must be 1 to 120 characters", 400);
-		vendor = next ?? "";
+		const nextInput = input.vendor === "" ? "" : asString(input.vendor, 120);
+		if (nextInput === null) return fail("vendor must be 1 to 120 characters", 400);
+		vendor = redactAiText(nextInput);
 	}
 	let environment = asset.environment;
 	if (input.environment !== undefined) {
@@ -688,9 +709,9 @@ export async function updateAiAsset(request: Request, env: Env, orgId: string, a
 	if (input.ownerName !== undefined) {
 		if (input.ownerName === null || input.ownerName === "") ownerName = null;
 		else {
-			const next = asString(input.ownerName, 120);
-			if (!next) return fail("ownerName must be 1 to 120 characters", 400);
-			ownerName = next;
+			const nextInput = asString(input.ownerName, 120);
+			if (!nextInput) return fail("ownerName must be 1 to 120 characters", 400);
+			ownerName = redactAiText(nextInput);
 		}
 	}
 	let sanctioned = asset.sanctioned;
@@ -717,13 +738,13 @@ export async function updateAiAsset(request: Request, env: Env, orgId: string, a
 	if (input.dataClasses !== undefined) {
 		const next = readStringArrayField(input, "dataClasses");
 		if (next === null) return fail("dataClasses must be an array of strings", 400);
-		dataClassesJson = stringifyArray(next);
+		dataClassesJson = stringifyArray(redactAiStrings(next));
 	}
 	let capabilitiesJson = asset.capabilities_json;
 	if (input.capabilities !== undefined) {
 		const next = readStringArrayField(input, "capabilities");
 		if (next === null) return fail("capabilities must be an array of strings", 400);
-		capabilitiesJson = stringifyArray(next);
+		capabilitiesJson = stringifyArray(redactAiStrings(next));
 	}
 	let metadataJson = asset.metadata_json;
 	if (input.metadata !== undefined) {
@@ -851,8 +872,9 @@ async function upsertMcpAsset(env: Env, orgId: string, server: AiMcpServerRow, a
 export async function createAiMcpServer(request: Request, env: Env, orgId: string, session: SessionContext): Promise<Response> {
 	const input = await readJsonBody(request);
 	if (input instanceof Response) return input;
-	const name = asString(input.name, 120);
-	if (!name) return fail("name of 1 to 120 characters is required", 400);
+	const nameInput = asString(input.name, 120);
+	if (!nameInput) return fail("name of 1 to 120 characters is required", 400);
+	const name = redactAiText(nameInput);
 	const endpoint = asString(input.endpoint, 400);
 	if (!endpoint) return fail("endpoint of 1 to 400 characters is required", 400);
 	const transport = input.transport === undefined ? "streamable_http" : asString(input.transport, 20);
@@ -861,6 +883,7 @@ export async function createAiMcpServer(request: Request, env: Env, orgId: strin
 		try {
 			const parsed = new URL(endpoint);
 			if (parsed.protocol !== "https:") return fail("MCP endpoint must use https", 400);
+			if (parsed.username || parsed.password || redactAiText(endpoint) !== endpoint) return fail("MCP endpoint must not embed credentials or tokens", 400);
 		} catch {
 			return fail("MCP endpoint must be a valid https URL", 400);
 		}
