@@ -417,6 +417,72 @@ export function checkMigrationFiles({ migrationsDirectory, config, localDbPath }
 	return { id: "migrations", status: blockers.length ? "blocker" : "pass", blockers, details };
 }
 
+
+export function checkCloudflareAccess({ env, indexSource }) {
+	const blockers = [];
+	const setting = typeof env.CF_ACCESS_REQUIRED === "string" ? env.CF_ACCESS_REQUIRED.trim().toLowerCase() : "";
+	const teamDomain = typeof env.CF_ACCESS_TEAM_DOMAIN === "string" ? env.CF_ACCESS_TEAM_DOMAIN.trim() : "";
+	const audience = typeof env.CF_ACCESS_AUD === "string" ? env.CF_ACCESS_AUD.trim() : "";
+	if (setting && setting !== "true" && setting !== "false") blockers.push("CF_ACCESS_REQUIRED_INVALID");
+	const enabled = setting === "true" || Boolean(teamDomain || audience);
+	if (enabled) {
+		if (!teamDomain) {
+			blockers.push("CF_ACCESS_TEAM_DOMAIN_MISSING");
+		} else {
+			try {
+				const url = new URL(teamDomain);
+				if (url.protocol !== "https:" || url.username || url.password || url.pathname !== "/" || url.search || url.hash ||
+					url.origin !== teamDomain || !url.hostname.endsWith(".cloudflareaccess.com") || url.hostname === "cloudflareaccess.com") {
+					blockers.push("CF_ACCESS_TEAM_DOMAIN_INVALID");
+				}
+			} catch {
+				blockers.push("CF_ACCESS_TEAM_DOMAIN_INVALID");
+			}
+		}
+		if (!audience) blockers.push("CF_ACCESS_AUD_MISSING");
+		else if (audience.length > 2048 || looksPlaceholder(audience) || /\\s/.test(audience)) blockers.push("CF_ACCESS_AUD_INVALID");
+	}
+	const source = stripComments(indexSource ?? "");
+	const gatePresent = /verifyCloudflareAccessRequest\\(request,\\s*env\\)/.test(source) &&
+		/if\\s*\\(accessFailure\\)\\s*return\\s+secureResponse\\(accessFailure\\)/.test(source);
+	if (!gatePresent) blockers.push("ACCESS_GATE_NOT_ENFORCED");
+	return {
+		id: "cloudflare_access",
+		status: blockers.length ? "blocker" : "pass",
+		blockers,
+		details: {
+			mode: enabled ? (setting === "true" ? "required" : "configured") : "not_configured_optional",
+			team_domain_configured: Boolean(teamDomain),
+			audience_configured: Boolean(audience),
+			worker_gate_present: gatePresent
+		}
+	};
+}
+
+export function checkScheduledTasks({ config, indexSource }) {
+	const blockers = [];
+	const crons = Array.isArray(config?.triggers?.crons) ? config.triggers.crons : [];
+	if (!crons.includes("* * * * *")) blockers.push("MINUTE_CRON_MISSING");
+	const source = stripComments(indexSource ?? "");
+	if (!/await\\s+processSecurityOutbox\\(env\\)/.test(source)) blockers.push("SECURITY_OUTBOX_SCHEDULE_MISSING");
+	if (!/minute\\s*%\\s*15\\s*===\\s*0/.test(source) ||
+		!/runScheduledMaintenance\\(env,\\s*now\\)/.test(source) ||
+		!/runScheduledMonitoring\\(env,\\s*now\\)/.test(source) ||
+		!/runScheduledAiSecurity\\(env,\\s*now\\)/.test(source)) {
+		blockers.push("QUARTER_HOUR_MAINTENANCE_SCHEDULE_MISSING");
+	}
+	return {
+		id: "scheduled_tasks",
+		status: blockers.length ? "blocker" : "pass",
+		blockers,
+		details: {
+			minute_cron_configured: crons.includes("* * * * *"),
+			outbox_processor_configured: /await\\s+processSecurityOutbox\\(env\\)/.test(source),
+			quarter_hour_maintenance_configured: !blockers.includes("QUARTER_HOUR_MAINTENANCE_SCHEDULE_MISSING")
+		}
+	};
+}
+
 export function runStagingReadiness(options = {}) {
 	const root = resolve(options.rootDir ?? process.cwd());
 	const configPath = resolveFrom(root, options.configPath ?? "wrangler.jsonc");
