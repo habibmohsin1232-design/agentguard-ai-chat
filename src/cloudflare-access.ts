@@ -91,11 +91,28 @@ export async function verifyCloudflareAccessRequest(request: Request, env: Env):
 
 	let claims = await verifyCloudflareAccessToken(token, keys.keys, { issuer, audience });
 	if (!claims) {
-		// Refresh once so a newly rotated Cloudflare signing key is not rejected
-		// until the five-minute cache expires.
-		keys = await loadAccessKeys(issuer, true);
-		if (!keys) return accessResponse(503, "Cloudflare Access signing keys are temporarily unavailable.");
-		claims = await verifyCloudflareAccessToken(token, keys.keys, { issuer, audience });
+		// Refresh only when the token names a key that is absent from the cache.
+		// Invalid signatures/claims must not let unauthenticated clients force
+		// an outbound JWKS request on every rejected request.
+		let tokenKid: string | null = null;
+		try {
+			const headerSegment = token.split(".", 1)[0];
+			const normalized = headerSegment.replaceAll("-", "+").replaceAll("_", "/");
+			const decoded = atob(normalized + "=".repeat((4 - (normalized.length % 4)) % 4));
+			const header: unknown = JSON.parse(decoded);
+			if (typeof header === "object" && header !== null && "kid" in header &&
+				typeof (header as { kid?: unknown }).kid === "string") {
+				tokenKid = (header as { kid: string }).kid;
+			}
+		} catch {
+			tokenKid = null;
+		}
+		const keyMissing = Boolean(tokenKid && !keys.keys.some(key => key.kid === tokenKid));
+		if (keyMissing) {
+			keys = await loadAccessKeys(issuer, true);
+			if (!keys) return accessResponse(503, "Cloudflare Access signing keys are temporarily unavailable.");
+			claims = await verifyCloudflareAccessToken(token, keys.keys, { issuer, audience });
+		}
 	}
 	return claims ? null : accessResponse(403, "The Cloudflare Access token is invalid or expired.");
 }

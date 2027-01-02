@@ -159,9 +159,7 @@ describe("Cloudflare Access JWT gate", () => {
 		const altered = (await signedToken(issuer)).replace(/.$/, "A");
 		const env = testEnv({ CF_ACCESS_TEAM_DOMAIN: issuer, CF_ACCESS_AUD: ACCESS_AUD });
 		expect((await verifyCloudflareAccessRequest(accessRequest(unsupported), env))?.status).toBe(403);
-		// Use a distinct team issuer so the altered token also exercises key lookup.
-		const otherIssuer = nextIssuer();
-		expect((await verifyCloudflareAccessRequest(accessRequest(altered), testEnv({ CF_ACCESS_TEAM_DOMAIN: otherIssuer, CF_ACCESS_AUD: ACCESS_AUD })))?.status).toBe(403);
+		expect((await verifyCloudflareAccessRequest(accessRequest(altered), env))?.status).toBe(403);
 	});
 
 	it("returns a retryable server error when Cloudflare signing keys cannot be fetched", async () => {
