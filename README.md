@@ -25,7 +25,7 @@ AgentGuard Global is a Cloudflare Workers platform for read-only AI-agent securi
 - Enterprise data governance: organization data export including bounded AI security evidence, manual and scheduled retention purge, separate assessment/chat/monitoring/AI retention settings, member management, and governance status.
 - Read-only assessments with retention, export, deletion, and deterministic rule results.
 - Append-only organization audit log with pagination and export. Signed audit archives with SHA-256 digest, HMAC-SHA256 signature, 500-event/512 KiB limits, unique windows, overlap trigger, and append-only triggers.
-- Persistent per-user/per-organization chat with configurable retention.
+- Persistent per-user/per-organization chat with configurable retention. Known credential formats and secret assignments are redacted before messages are sent to the AI model or stored, and historical chat responses/audit exports are redacted on read. Secret detection is defense-in-depth, not a guarantee for every arbitrary secret format; users should not submit credentials.
 - Organization-controlled chat auditing, disabled by default, with administrator access requiring a recorded reason.
 - Verified Stripe billing webhook receiver with bounded input, payload-identity checks, retryable processing leases, configured Price-ID entitlements, and payment/subscription-state validation. Multiple `v1` signatures are checked; incomplete events remain retryable.
 - Provider-neutral security alerts with static allowlisted payloads and a configured HTTPS webhook.
