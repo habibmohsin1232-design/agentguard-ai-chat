@@ -256,6 +256,11 @@ describe("SSO configuration and OIDC login flow", () => {
 			const beginSso = async (email: string, sub: string, overrides: Record<string, unknown> = {}) => {
 				const start = await handlePlatformRequest(apiRequest(`/api/auth/sso/start?organizationId=${org.id}`), test.env, test.ctx as never);
 				expect(start.status).toBe(302);
+				const oidcCookie = start.headers.get("set-cookie") ?? "";
+				expect(oidcCookie).toContain("HttpOnly");
+				expect(oidcCookie).toContain("Secure");
+				expect(oidcCookie).toContain("SameSite=Lax");
+				expect(oidcCookie).not.toContain("SameSite=Strict");
 				const location = new URL(start.headers.get("location") ?? "");
 				expect(location.origin + location.pathname).toBe(`${provider}/authorize`);
 				expect(location.searchParams.get("response_type")).toBe("code");
