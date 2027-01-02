@@ -333,6 +333,11 @@ interface DiscoveredAiAssetInput {
 	discoverySource: (typeof COLLECTOR_DISCOVERY_SOURCES)[number];
 	ownerEmail: string | null;
 	ownerName: string | null;
+	vendorProvided: boolean;
+	environmentProvided: boolean;
+	dataClassesProvided: boolean;
+	capabilitiesProvided: boolean;
+	metadataProvided: boolean;
 	dataClasses: string[];
 	capabilities: string[];
 	metadataJson: string;
@@ -407,6 +412,11 @@ export async function ingestDiscoveredAiAssets(request: Request, env: Env): Prom
 			discoverySource: discoverySource as DiscoveredAiAssetInput["discoverySource"],
 			ownerEmail,
 			ownerName,
+			vendorProvided: entry.vendor !== undefined,
+			environmentProvided: entry.environment !== undefined,
+			dataClassesProvided: entry.dataClasses !== undefined,
+			capabilitiesProvided: entry.capabilities !== undefined,
+			metadataProvided: entry.metadata !== undefined,
 			dataClasses,
 			capabilities,
 			metadataJson
@@ -436,15 +446,20 @@ export async function ingestDiscoveredAiAssets(request: Request, env: Env): Prom
 				stringifyArray(item.capabilities), item.metadataJson, now, now, now, now
 			);
 		}
+		const vendor = item.vendorProvided ? item.vendor : existing.vendor;
+		const environment = item.environmentProvided ? item.environment : existing.environment;
+		const dataClassesJson = item.dataClassesProvided ? stringifyArray(item.dataClasses) : existing.data_classes_json;
+		const capabilitiesJson = item.capabilitiesProvided ? stringifyArray(item.capabilities) : existing.capabilities_json;
+		const metadataJson = item.metadataProvided ? item.metadataJson : existing.metadata_json;
 		return env.DB.prepare(
 			"UPDATE ai_assets SET name = ?, asset_kind = ?, vendor = ?, environment = ?, discovery_source = ?, " +
 			"owner_email = ?, owner_name = ?, is_shadow = ?, data_classes_json = ?, capabilities_json = ?, metadata_json = ?, last_seen_at = ?, updated_at = ? " +
 			"WHERE id = ? AND organization_id = ?"
 		).bind(
-			item.name, item.assetKind, item.vendor, item.environment, item.discoverySource,
+			item.name, item.assetKind, vendor, environment, item.discoverySource,
 			item.ownerEmail ?? existing.owner_email, item.ownerName ?? existing.owner_name,
-			existing.sanctioned === 1 ? 0 : 1, stringifyArray(item.dataClasses), stringifyArray(item.capabilities),
-			item.metadataJson, now, now, existing.id, collector.organization_id
+			existing.sanctioned === 1 ? 0 : 1, dataClassesJson, capabilitiesJson,
+			metadataJson, now, now, existing.id, collector.organization_id
 		);
 	});
 
