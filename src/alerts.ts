@@ -142,6 +142,7 @@ export function createAlertAdapter(
 					method: "POST",
 					headers,
 					body: JSON.stringify(payload),
+					redirect: "error",
 					signal: controller.signal
 				});
 				return response.ok;
