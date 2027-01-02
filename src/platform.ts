@@ -2,6 +2,7 @@ import { dispatchSecurityAlert } from "./alerts";
 import { assessAgentConfig } from "./assessment";
 import { computeAuditArchiveDigest, computeAuditArchiveHmac, verifyAuditArchive, verifyAuditArchiveHmac, type AuditArchiveEntry } from "./audit-archive";
 import { recordAuditEvent } from "./audit";
+import { redactSecrets } from "./siem";
 import { API_KEY_SCOPES, authenticateApiKey, apiKeyAllows, createApiKey, listApiKeys, revokeApiKey, rotateApiKey } from "./api-keys";
 import { DEFAULT_MODEL_ID, configuredAiGateway, runAiSecurityAssessment, runChatModel } from "./ai";
 import { exportOrganizationData, organizationGovernanceSummary, purgeOrganizationData } from "./lifecycle";
@@ -120,6 +121,11 @@ const MAX_AUDIT_ARCHIVE_AFTER_DAYS = 3650;
 const DEFAULT_ASSESSMENT_RETENTION_DAYS = 365;
 const MAX_BODY_BYTES = 64 * 1024;
 const MAX_CHAT_MESSAGES = 30;
+function redactChatText(value: string): string {
+	const redacted = redactSecrets(value);
+	return typeof redacted === "string" ? redacted : "[REDACTED]";
+}
+
 const MAX_CHAT_CHARS = 24_000;
 const MAX_CHAT_MESSAGE_CHARS = 6000;
 const MAX_ASSISTANT_STORAGE_CHARS = 20_000;
@@ -1204,7 +1210,7 @@ async function listChatAudit(request: Request, env: Env, orgId: string, session:
 		const rows = await env.DB.prepare(
 			"SELECT id, role, content, created_at FROM chat_messages WHERE conversation_id = ? AND organization_id = ? ORDER BY created_at ASC LIMIT 100"
 		).bind(conversation.id, orgId).all<{ id: string; role: string; content: string; created_at: number }>();
-		messages.push({ conversationId: conversation.id, userId: conversation.user_id, title: conversation.title, messages: rows.results });
+		messages.push({ conversationId: conversation.id, userId: conversation.user_id, title: redactChatText(conversation.title), messages: rows.results.map(row => ({ ...row, content: redactChatText(row.content) })) });
 	}
 	await logEvent(env, orgId, session.user.id, "chat.audit_accessed", { reason, page, limit, count: conversations.results.length });
 	return json({ page, limit, total: total?.count ?? 0, conversations: messages });
@@ -1220,7 +1226,7 @@ async function exportChatAudit(request: Request, env: Env, orgId: string, sessio
 		"SELECT c.id AS conversation_id, c.user_id, m.id, m.role, m.content, m.created_at FROM chat_conversations c JOIN chat_messages m ON m.conversation_id = c.id AND m.organization_id = c.organization_id WHERE c.organization_id = ? ORDER BY c.updated_at DESC, m.created_at ASC LIMIT 5000"
 	).bind(orgId).all();
 	await logEvent(env, orgId, session.user.id, "chat.audit_exported", { reason, count: rows.results.length });
-	return json({ product: "AgentGuard Global", organizationId: orgId, exportedAt: new Date().toISOString(), reason, count: rows.results.length, messages: rows.results });
+	return json({ product: "AgentGuard Global", organizationId: orgId, exportedAt: new Date().toISOString(), reason: redactChatText(reason), count: rows.results.length, messages: rows.results.map(row => ({ ...row, content: redactChatText(String((row as Record<string, unknown>).content ?? "")) })) });
 }
 
 async function updateChatAuditConfig(request: Request, env: Env, orgId: string, session: SessionContext): Promise<Response> {
@@ -1438,7 +1444,7 @@ async function listConversations(env: Env, orgId: string, session: SessionContex
 		"FROM chat_conversations c WHERE c.organization_id = ? AND c.user_id = ? AND c.expires_at > ? " +
 		"ORDER BY c.updated_at DESC LIMIT 50"
 	).bind(orgId, session.user.id, nowSeconds()).all();
-	return json({ conversations: rows.results, retentionDays });
+	return json({ conversations: rows.results.map(row => ({ ...row, title: redactChatText(String((row as Record<string, unknown>).title ?? "")) })), retentionDays });
 }
 
 async function getConversation(env: Env, orgId: string, conversationId: string, session: SessionContext): Promise<Response> {
@@ -1452,7 +1458,7 @@ async function getConversation(env: Env, orgId: string, conversationId: string, 
 	const messages = await env.DB.prepare(
 		"SELECT id, role, content, created_at FROM chat_messages WHERE conversation_id = ? AND organization_id = ? AND user_id = ? ORDER BY rowid DESC LIMIT 200"
 	).bind(conversationId, orgId, session.user.id).all();
-	return json({ conversation, messages: [...messages.results].reverse(), retentionDays });
+	return json({ conversation: { ...conversation, title: redactChatText(conversation.title) }, messages: [...messages.results].reverse().map(row => ({ ...row, content: redactChatText(String((row as Record<string, unknown>).content ?? "")) })), retentionDays });
 }
 
 async function deleteConversation(request: Request, env: Env, orgId: string, conversationId: string, session: SessionContext): Promise<Response> {
@@ -1478,7 +1484,7 @@ async function chat(request: Request, env: Env, orgId: string, session: SessionC
 	let total = 0;
 	for (const item of input.messages) {
 		if (!isRecord(item) || (item.role !== "user" && item.role !== "assistant") || typeof item.content !== "string") return fail("Invalid message format", 400);
-		const content = item.content.trim();
+		const content = redactChatText(item.content.trim());
 		if (!content || content.length > MAX_CHAT_MESSAGE_CHARS) return fail("Invalid message size", 400);
 		total += content.length;
 		if (total > MAX_CHAT_CHARS) return fail("Conversation is too large", 413);
@@ -1520,7 +1526,7 @@ async function chat(request: Request, env: Env, orgId: string, session: SessionC
 		const [clientStream, storageStream] = stream.tee();
 		const persist = (async () => {
 			try {
-				const assistant = (await collectAssistantResponse(storageStream)).trim().slice(0, MAX_ASSISTANT_STORAGE_CHARS);
+				const assistant = redactChatText((await collectAssistantResponse(storageStream)).trim().slice(0, MAX_ASSISTANT_STORAGE_CHARS));
 				if (!assistant) return;
 				const savedAt = nowSeconds();
 				await env.DB.batch([
