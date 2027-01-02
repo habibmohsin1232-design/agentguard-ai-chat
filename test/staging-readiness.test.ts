@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
-import { checkMigrationFiles, parseEnvFile, parseJsonc, runStagingReadiness } from "../scripts/lib/staging-readiness.mjs";
+import { checkCloudflareAccess, checkMigrationFiles, checkScheduledTasks, parseEnvFile, parseJsonc, runStagingReadiness } from "../scripts/lib/staging-readiness.mjs";
 
 const temporaryDirectories: string[] = [];
 
@@ -17,6 +17,54 @@ function tempDirectory() {
 
 afterEach(() => {
 	for (const directory of temporaryDirectories.splice(0)) rmSync(directory, { recursive: true, force: true });
+
+	it("fails closed in readiness when Cloudflare Access is only partially configured or malformed", () => {
+		const source = readFileSync(join(process.cwd(), "src/index.ts"), "utf8");
+		const partial = checkCloudflareAccess({
+			env: { CF_ACCESS_REQUIRED: "true", CF_ACCESS_TEAM_DOMAIN: "https://synthetic.cloudflareaccess.com" },
+			indexSource: source
+		});
+		expect(partial.blockers).toContain("CF_ACCESS_AUD_MISSING");
+		const malformed = checkCloudflareAccess({
+			env: {
+				CF_ACCESS_REQUIRED: "true",
+				CF_ACCESS_TEAM_DOMAIN: "http://synthetic.cloudflareaccess.com",
+				CF_ACCESS_AUD: "synthetic-audience"
+			},
+			indexSource: source
+		});
+		expect(malformed.blockers).toContain("CF_ACCESS_TEAM_DOMAIN_INVALID");
+		const invalidSetting = checkCloudflareAccess({
+			env: { CF_ACCESS_REQUIRED: "sometimes" },
+			indexSource: source
+		});
+		expect(invalidSetting.blockers).toContain("CF_ACCESS_REQUIRED_INVALID");
+		expect(JSON.stringify(partial)).not.toContain("synthetic.cloudflareaccess.com");
+		expect(JSON.stringify(partial)).not.toContain("synthetic-audience");
+	});
+
+	it("blocks a deployment config that omits the minute cron needed for outbox delivery", () => {
+		const directory = tempDirectory();
+		const configPath = validConfigFile(directory);
+		const config = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, unknown>;
+		delete config.triggers;
+		writeFileSync(configPath, JSON.stringify(config));
+		const report = runStagingReadiness({
+			rootDir: process.cwd(),
+			configPath,
+			env: validEnv()
+		});
+		expect(blockerCodes(report)).toContain("scheduled_tasks:MINUTE_CRON_MISSING");
+		expect(report.checks.find(check => check.id === "scheduled_tasks")?.status).toBe("blocker");
+	});
+
+	it("detects missing scheduled handlers even when the cron expression exists", () => {
+		const config = { triggers: { crons: ["* * * * *"] } };
+		const result = checkScheduledTasks({ config, indexSource: "export default { scheduled() {} };" });
+		expect(result.blockers).toContain("SECURITY_OUTBOX_SCHEDULE_MISSING");
+		expect(result.blockers).toContain("QUARTER_HOUR_MAINTENANCE_SCHEDULE_MISSING");
+	});
+
 });
 
 function blockerCodes(report: { blockers: Array<{ check: string; code: string }> }) {
@@ -40,6 +88,7 @@ function validConfigFile(directory: string) {
 		],
 		"ai": { "binding": "AI" },
 		"vars": { "APP_ORIGIN": "https://staging.agentguard.test" },
+		"triggers": { "crons": ["* * * * *"] },
 	}`);
 	return path;
 }
@@ -53,7 +102,10 @@ function validEnv() {
 		SECURITY_ALERT_WEBHOOK_URL: "https://alerts.agentguard.test/hook",
 		// Synthetic test-only keys. These are not real credentials.
 		CREDENTIAL_ENCRYPTION_KEY: "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNkZWY",
-		AUDIT_ARCHIVE_HMAC_KEY: "test-only-audit-archive-hmac-key-not-for-production-2026"
+		AUDIT_ARCHIVE_HMAC_KEY: "test-only-audit-archive-hmac-key-not-for-production-2026",
+		CF_ACCESS_REQUIRED: "true",
+		CF_ACCESS_TEAM_DOMAIN: "https://synthetic.cloudflareaccess.com",
+		CF_ACCESS_AUD: "synthetic-access-audience"
 	};
 }
 
@@ -102,6 +154,8 @@ describe("staging readiness configuration checks", () => {
 		expect(checks.workers_ai.status).toBe("pass");
 		expect(checks.cookies.status).toBe("pass");
 		expect(checks.email.status).toBe("pass");
+		expect(checks.cloudflare_access.status).toBe("pass");
+		expect(checks.scheduled_tasks.status).toBe("pass");
 		expect(checks.migrations.status).toBe("pass");
 		expect(checks.migrations.details.files).toEqual([
 			"0001_platform.sql",
