@@ -204,7 +204,7 @@ describe("enterprise contracts, entitlements, and usage metering", () => {
 
       // AI runtime telemetry creates a linked inventory mirror for the monitoring asset.
       // Allow one AI inspection and one monitoring observation in this contract test.
-      expect((await call(ownerSession, `/api/orgs/${org.id}/contract`, { ...validContract, assetLimit: 2, observationMonthlyLimit: 2 }, "PUT")).status).toBe(200);
+      expect((await call(ownerSession, `/api/orgs/${org.id}/contract`, { ...validContract, seatLimit: 3, assetLimit: 2, observationMonthlyLimit: 2 }, "PUT")).status).toBe(200);
       const aiInspection = await handlePlatformRequest(apiRequest("/api/ai/ingest", {
         body: { direction: "prompt", content: "Summarize the approved weekly status report.", source: "gateway" },
         headers: { Authorization: `Bearer ${asset.ingestToken}`, "Idempotency-Key": "contract-ai-inspection-0001" },
