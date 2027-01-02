@@ -114,8 +114,8 @@ describe("AI security platform API authorization and tenant isolation", () => {
 			expect(gatewayForbidden.status).toBe(403);
 
 			// Cross-tenant reads are treated as not found.
-			const created = await ownerAllowed.json() as { asset: { id: string } };
-			const crossTenant = await handlePlatformRequest(apiRequest(`/api/orgs/${otherOrg.id}/ai/assets/${created.asset.id}`, { session: otherSession }), test.env, test.ctx as never);
+			
+			const crossTenant = await handlePlatformRequest(apiRequest(`/api/orgs/${otherOrg.id}/ai/assets/${ownerAsset.asset.id}`, { session: otherSession }), test.env, test.ctx as never);
 			expect(crossTenant.status).toBe(404);
 			const otherList = await handlePlatformRequest(apiRequest(`/api/orgs/${otherOrg.id}/ai/assets`, { session: otherSession }), test.env, test.ctx as never);
 			expect((await otherList.json() as { assets: unknown[] }).assets).toHaveLength(0);
