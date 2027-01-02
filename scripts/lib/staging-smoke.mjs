@@ -2,8 +2,8 @@ const REQUIRED_SECURITY_HEADERS = [
 	["x-content-type-options", value => value?.toLowerCase() === "nosniff"],
 	["x-frame-options", value => value?.toUpperCase() === "DENY"],
 	["referrer-policy", value => value?.toLowerCase() === "no-referrer"],
-	["strict-transport-security", value => Boolean(value && /(?:^|;)\\s*max-age=31536000(?:;|$)/i.test(value))],
-	["content-security-policy", value => Boolean(value && /frame-ancestors\\s+'none'/i.test(value))]
+	["strict-transport-security", value => Boolean(value && /(?:^|;)\s*max-age=31536000(?:;|$)/i.test(value))],
+	["content-security-policy", value => Boolean(value && /frame-ancestors\s+'none'/i.test(value))]
 ];
 
 function failed(id, code) {
@@ -92,7 +92,7 @@ export async function runStagingSmoke({ baseUrl, fetchImpl = fetch, timeoutMs = 
 			signal: AbortSignal.timeout(timeoutMs)
 		});
 		const contentType = dashboard.headers.get("content-type") ?? "";
-		const html = dashboard.status === 200 && !dashboard.redirected && /text\\/html/i.test(contentType)
+		const html = dashboard.status === 200 && !dashboard.redirected && /text\/html/i.test(contentType)
 			? await dashboard.text()
 			: "";
 		checks.push(html.includes("AgentGuard Global") ? passed("dashboard") : failed("dashboard", "DASHBOARD_NOT_SERVED"));
