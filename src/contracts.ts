@@ -220,8 +220,7 @@ export async function contractSummary(env: Env, orgId: string, now = nowSeconds(
   });
 }
 
-export async function configureContract(request: Request, env: Env, orgId: string, session: SessionContext): Promise<Response> {
-  if (session.viaApiKey) return fail("API keys cannot manage enterprise contracts", 403);
+export async function configureContract(request: Request, env: Env, orgId: string, session: SessionContext | null): Promise<Response> {
   const input = await readJsonBody(request);
   if (input instanceof Response) return input;
   const contractReference = asString(input.contractReference, 100);
@@ -277,9 +276,9 @@ export async function configureContract(request: Request, env: Env, orgId: strin
   ).bind(
     orgId, contractReference, planCode, status,
     limitInputs.seatLimit, limitInputs.assetLimit, limitInputs.assessmentMonthlyLimit, limitInputs.observationMonthlyLimit,
-    billingContactEmail, billingNotes, effectiveFrom, effectiveUntil, session.user.id, existing?.created_at ?? now, now
+    billingContactEmail, billingNotes, effectiveFrom, effectiveUntil, session?.user.id ?? null, existing?.created_at ?? now, now
   ).run();
-  await recordAuditEvent(env, orgId, session.user.id, existing ? "contract.updated" : "contract.created", {
+  await recordAuditEvent(env, orgId, session?.user.id ?? null, existing ? "contract.updated" : "contract.created", {
     plan_code: planCode,
     status,
     seat_limit: limitInputs.seatLimit,
@@ -290,14 +289,13 @@ export async function configureContract(request: Request, env: Env, orgId: strin
   return json({ ok: true, ...publicContract(await loadContract(env, orgId)), usage: await usageSummary(env, orgId, now) });
 }
 
-export async function removeContract(request: Request, env: Env, orgId: string, session: SessionContext): Promise<Response> {
-  if (session.viaApiKey) return fail("API keys cannot manage enterprise contracts", 403);
+export async function removeContract(request: Request, env: Env, orgId: string, session: SessionContext | null): Promise<Response> {
   const input = await readJsonBody(request);
   if (input instanceof Response) return input;
   if (input.confirm !== true) return fail("Confirmation is required", 400);
   const result = await env.DB.prepare("DELETE FROM organization_contracts WHERE organization_id = ?").bind(orgId).run();
   if ((result.meta.changes ?? 0) !== 1) return fail("Enterprise contract not found", 404);
-  await recordAuditEvent(env, orgId, session.user.id, "contract.removed");
+  await recordAuditEvent(env, orgId, session?.user.id ?? null, "contract.removed");
   return json({ ok: true, configured: false });
 }
 
