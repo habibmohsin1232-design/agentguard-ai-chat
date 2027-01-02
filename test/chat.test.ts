@@ -100,7 +100,7 @@ describe("persistent AI chat history", () => {
 		seedMembership(test.db, org.id, user.id, "analyst");
 		seedMembership(test.db, org.id, admin.id, "admin");
 		const userSession = await seedSession(test.db, { userId: user.id, organizationId: org.id });
-		const adminSession = await seedSession(test.db, { userId: admin.id, organizationId: org.id });
+		const adminSession = await seedSession(test.db, { userId: admin.id, organizationId: org.id, token: "chat-redaction-admin-session" });
 		try {
 			const secrets = "password=hunter2secretvalue Bearer agm_abcdefghijklmnopqrstuvwxyz123456 api_key=sk_live_12345678901234567890";
 			const response = await handlePlatformRequest(apiRequest(`/api/orgs/${org.id}/chat`, {
