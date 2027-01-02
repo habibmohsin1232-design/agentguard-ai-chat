@@ -693,7 +693,7 @@ describe("AI security evidence retention", () => {
 				"retention-old-approval", org.id, old, old, old, old
 			);
 			test.db.execute(
-				"INSERT INTO ai_enforcement_approvals (id, organization_id, action, target_type, target_id, reason, status, requested_at, decision_note, created_at, updated_at) VALUES (?, ?, 'block', 'asset', 'retention-ai-asset', '', 'pending', ?, '', ?, ?)",
+				"INSERT INTO ai_enforcement_approvals (id, organization_id, action, target_type, target_id, reason, status, requested_at, decision_note, created_at, updated_at) VALUES (?, ?, 'block', 'asset', 'retention-ai-asset', '', 'pending', ?, 'Bearer agm_abcdefghijklmnopqrstuvwxyz123456', ?, ?)",
 				"retention-pending-approval", org.id, now, now, now
 			);
 
@@ -727,7 +727,7 @@ describe("AI security organization export", () => {
 			const now = Math.floor(Date.now() / 1000);
 			test.db.execute(
 				"INSERT INTO ai_assets (id, organization_id, fingerprint, name, asset_kind, metadata_json, first_seen_at, last_seen_at, created_at, updated_at) VALUES (?, ?, ?, ?, 'ai_agent', '{}', ?, ?, ?, ?)",
-				"export-ai-asset", org.id, "export-ai-fingerprint", "Export Agent", now, now, now, now
+				"export-ai-asset", org.id, "export-ai-fingerprint", "Export Agent api_key=sk_live_12345678901234567890", now, now, now, now
 			);
 			test.db.execute(
 				"INSERT INTO ai_security_findings (id, organization_id, asset_id, rule_id, category, title, severity, evidence, recommendation, status, first_seen_at, last_seen_at, created_at, updated_at) VALUES (?, ?, ?, ?, 'runtime', ?, 'medium', 'redacted evidence', 'Review safely', 'open', ?, ?, ?, ?)",
@@ -735,10 +735,10 @@ describe("AI security organization export", () => {
 			);
 			test.db.execute(
 				"INSERT INTO ai_mcp_servers (id, organization_id, name, endpoint, approval_status, first_seen_at, last_seen_at, created_at, updated_at) VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?)",
-				"export-mcp", org.id, "Export MCP", "https://mcp.example.test/rpc", now, now, now, now
+				"export-mcp", org.id, "Export MCP", "https://mcp.example.test/rpc?access_token=privatevalue123456", now, now, now, now
 			);
 			test.db.execute(
-				"INSERT INTO ai_traces (id, organization_id, trace_ref, actor_type, intent, status, step_count, tool_call_count, risk_score, risk_severity, intent_alignment, started_at, ended_at, summary, metadata_json, created_at) VALUES (?, ?, ?, 'agent', 'review', 'completed', 1, 0, 10, 'low', 'aligned', ?, ?, 'redacted trace summary', '{}', ?)",
+				"INSERT INTO ai_traces (id, organization_id, trace_ref, actor_type, intent, status, step_count, tool_call_count, risk_score, risk_severity, intent_alignment, started_at, ended_at, summary, metadata_json, created_at) VALUES (?, ?, ?, 'agent', 'review', 'completed', 1, 0, 10, 'low', 'aligned', ?, ?, 'trace password=hunter2secretvalue', '{}', ?)",
 				"export-trace", org.id, "export-trace-ref", now, now, now
 			);
 			test.db.execute(
@@ -758,7 +758,7 @@ describe("AI security organization export", () => {
 				"export-incident", org.id, "export-incident-key", "Export incident", now, now, now, now
 			);
 			test.db.execute(
-				"INSERT INTO ai_incident_history (id, organization_id, incident_id, action, note, created_at) VALUES (?, ?, ?, 'opened', 'redacted history note', ?)",
+				"INSERT INTO ai_incident_history (id, organization_id, incident_id, action, note, created_at) VALUES (?, ?, ?, 'opened', 'token=privatevalue123456', ?)",
 				"export-incident-history", org.id, "export-incident", now
 			);
 			test.db.execute(
@@ -788,6 +788,10 @@ describe("AI security organization export", () => {
 			expect(serialized).not.toContain("secret_encrypted");
 			expect(serialized).not.toContain("client_secret_encrypted");
 			expect(serialized).not.toContain("signing_secret_encrypted");
+			expect(serialized).not.toContain("sk_live_12345678901234567890");
+			expect(serialized).not.toContain("privatevalue123456");
+			expect(serialized).not.toContain("hunter2secretvalue");
+			expect(serialized).not.toContain("agm_abcdefghijklmnopqrstuvwxyz123456");
 		} finally {
 			test.cleanup();
 		}
