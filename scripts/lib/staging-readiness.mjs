@@ -440,11 +440,11 @@ export function checkCloudflareAccess({ env, indexSource }) {
 			}
 		}
 		if (!audience) blockers.push("CF_ACCESS_AUD_MISSING");
-		else if (audience.length > 2048 || looksPlaceholder(audience) || /\\s/.test(audience)) blockers.push("CF_ACCESS_AUD_INVALID");
+		else if (audience.length > 2048 || looksPlaceholder(audience) || /\s/.test(audience)) blockers.push("CF_ACCESS_AUD_INVALID");
 	}
 	const source = stripComments(indexSource ?? "");
-	const gatePresent = /verifyCloudflareAccessRequest\\(request,\\s*env\\)/.test(source) &&
-		/if\\s*\\(accessFailure\\)\\s*return\\s+secureResponse\\(accessFailure\\)/.test(source);
+	const gatePresent = /verifyCloudflareAccessRequest\(request,\s*env\)/.test(source) &&
+		/if\s*\(accessFailure\)\s*return\s+secureResponse\(accessFailure\)/.test(source);
 	if (!gatePresent) blockers.push("ACCESS_GATE_NOT_ENFORCED");
 	return {
 		id: "cloudflare_access",
@@ -464,11 +464,11 @@ export function checkScheduledTasks({ config, indexSource }) {
 	const crons = Array.isArray(config?.triggers?.crons) ? config.triggers.crons : [];
 	if (!crons.includes("* * * * *")) blockers.push("MINUTE_CRON_MISSING");
 	const source = stripComments(indexSource ?? "");
-	if (!/await\\s+processSecurityOutbox\\(env\\)/.test(source)) blockers.push("SECURITY_OUTBOX_SCHEDULE_MISSING");
-	if (!/minute\\s*%\\s*15\\s*===\\s*0/.test(source) ||
-		!/runScheduledMaintenance\\(env,\\s*now\\)/.test(source) ||
-		!/runScheduledMonitoring\\(env,\\s*now\\)/.test(source) ||
-		!/runScheduledAiSecurity\\(env,\\s*now\\)/.test(source)) {
+	if (!/await\s+processSecurityOutbox\(env\)/.test(source)) blockers.push("SECURITY_OUTBOX_SCHEDULE_MISSING");
+	if (!/minute\s*%\s*15\s*===\s*0/.test(source) ||
+		!/runScheduledMaintenance\(env,\s*now\)/.test(source) ||
+		!/runScheduledMonitoring\(env,\s*now\)/.test(source) ||
+		!/runScheduledAiSecurity\(env,\s*now\)/.test(source)) {
 		blockers.push("QUARTER_HOUR_MAINTENANCE_SCHEDULE_MISSING");
 	}
 	return {
@@ -477,7 +477,7 @@ export function checkScheduledTasks({ config, indexSource }) {
 		blockers,
 		details: {
 			minute_cron_configured: crons.includes("* * * * *"),
-			outbox_processor_configured: /await\\s+processSecurityOutbox\\(env\\)/.test(source),
+			outbox_processor_configured: /await\s+processSecurityOutbox\(env\)/.test(source),
 			quarter_hour_maintenance_configured: !blockers.includes("QUARTER_HOUR_MAINTENANCE_SCHEDULE_MISSING")
 		}
 	};
