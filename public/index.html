@@ -177,26 +177,8 @@
           <h2>Enterprise contract, entitlements, and usage</h2>
           <p class="muted">Enterprise-only contracts with seat, asset, assessment, and monitoring limits. No payment processor is connected. Billing records are administrative; invoices and collection are handled externally by the operator.</p>
           <p id="contract-status" class="muted">Select an organization to load contract usage.</p>
-          <form id="contract-form" class="stack">
-            <div class="row">
-              <label>Contract reference<input name="contractReference" maxlength="100" required></label>
-              <label>Enterprise plan<select name="planCode"><option value="enterprise_pilot">Enterprise Pilot</option><option value="enterprise_standard" selected>Enterprise Standard</option><option value="enterprise_plus">Enterprise Plus</option></select></label>
-              <label>Status<select name="status"><option value="active">Active</option><option value="suspended">Suspended</option><option value="expired">Expired</option></select></label>
-            </div>
-            <div class="row">
-              <label>Seat limit<input name="seatLimit" type="number" min="1" max="1000000" value="100" required></label>
-              <label>Asset limit<input name="assetLimit" type="number" min="1" max="1000000" value="250" required></label>
-              <label>Monthly assessments<input name="assessmentMonthlyLimit" type="number" min="1" max="1000000000" value="10000" required></label>
-              <label>Monthly observations<input name="observationMonthlyLimit" type="number" min="1" max="1000000000" value="1000000" required></label>
-            </div>
-            <div class="row">
-              <label>Billing contact email<input name="billingContactEmail" type="email" maxlength="254"></label>
-              <label>Billing notes<input name="billingNotes" maxlength="1000"></label>
-            </div>
-            <button type="submit">Save enterprise contract</button>
-          </form>
+          <p class="muted">Plan activation, suspension, limits, and cancellation are managed by AgentGuard billing operations after a signed agreement or verified payment. Organization owners can view current contract status and usage here.</p>
           <p id="contract-message" class="notice" role="status"></p>
-          <button id="contract-remove-button" class="danger" type="button">Remove enterprise contract</button>
         </section>
         <section id="api-keys-section" class="card">
           <h2>Enterprise API keys</h2>
