@@ -15,7 +15,7 @@ concurrency:
 jobs:
   platform-checks:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
 
     steps:
       - name: Checkout repository
@@ -29,6 +29,36 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Audit dependency vulnerabilities (diagnostic)
+        run: |
+          set +e
+          npm audit --json > "$RUNNER_TEMP/npm-audit-all.json"
+          npm audit --omit=dev --json > "$RUNNER_TEMP/npm-audit-production.json"
+          set -e
+          node <<'NODE'
+          const fs = require("node:fs");
+          const read = (file) => {
+            try { return JSON.parse(fs.readFileSync(file, "utf8")); }
+            catch { return { vulnerabilities: {} }; }
+          };
+          const summarize = (label, report) => {
+            const entries = Object.entries(report.vulnerabilities || {});
+            const lines = ["### " + label, "Findings: " + entries.length];
+            for (const [name, item] of entries) {
+              const advisories = (item.via || []).filter(value => value && typeof value === "object").map(value =>
+                (value.title || "Advisory") + " (" + (value.range || "range unspecified") + ")" + (value.url ? " — " + value.url : ""));
+              lines.push("- **" + name + "** — " + item.severity + "; affected range: " + (item.range || "unspecified") + "; direct: " + Boolean(item.isDirect) + "; fix available: " + JSON.stringify(item.fixAvailable ?? false));
+              for (const advisory of advisories) lines.push("  - " + advisory);
+            }
+            return lines.join("\n");
+          };
+          const all = summarize("All dependencies", read(process.env.RUNNER_TEMP + "/npm-audit-all.json"));
+          const production = summarize("Production dependencies only", read(process.env.RUNNER_TEMP + "/npm-audit-production.json"));
+          const summary = all + "\n\n" + production + "\n";
+          console.log(summary);
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary);
+          NODE
 
       - name: Run tests
         run: npm test
