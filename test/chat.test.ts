@@ -90,6 +90,79 @@ describe("persistent AI chat history", () => {
 		}
 	});
 
+	it("redacts credentials before sending chat context to AI and before storing or exporting messages", async () => {
+		const test = createTestEnv({
+			aiRun: async () => sseStream("Assistant echo api_key=sk_live_12345678901234567890")
+		});
+		const user = await seedUser(test.db, { email: "chat-redaction-user@example.test" });
+		const admin = await seedUser(test.db, { email: "chat-redaction-admin@example.test" });
+		const org = seedOrganization(test.db, { name: "Chat Redaction Org" });
+		seedMembership(test.db, org.id, user.id, "analyst");
+		seedMembership(test.db, org.id, admin.id, "admin");
+		const userSession = await seedSession(test.db, { userId: user.id, organizationId: org.id });
+		const adminSession = await seedSession(test.db, { userId: admin.id, organizationId: org.id });
+		try {
+			const secrets = "password=hunter2secretvalue Bearer agm_abcdefghijklmnopqrstuvwxyz123456 api_key=sk_live_12345678901234567890";
+			const response = await handlePlatformRequest(apiRequest(`/api/orgs/${org.id}/chat`, {
+				session: userSession,
+				body: { messages: [{ role: "user", content: "Please help me debug these credentials: " + secrets }] }
+			}), test.env, test.ctx as never);
+			expect(response.status).toBe(200);
+			const conversationId = response.headers.get("x-agentguard-conversation-id");
+			expect(conversationId).toBeTruthy();
+			await response.text();
+			await flushContext(test.ctx);
+
+			const aiInput = test.aiCalls[0].input as { messages: Array<{ role: string; content: string }> };
+			const sentToModel = aiInput.messages.map(message => message.content).join("\n");
+			expect(sentToModel).not.toContain("hunter2secretvalue");
+			expect(sentToModel).not.toContain("agm_abcdefghijklmnopqrstuvwxyz123456");
+			expect(sentToModel).not.toContain("sk_live_12345678901234567890");
+			expect(sentToModel).toContain("[REDACTED]");
+
+			const stored = test.db.query<{ content: string }>(
+				"SELECT content FROM chat_messages WHERE organization_id = ? AND conversation_id = ? ORDER BY created_at",
+				org.id, conversationId
+			);
+			const storedText = stored.map(row => row.content).join("\n");
+			expect(storedText).not.toContain("hunter2secretvalue");
+			expect(storedText).not.toContain("agm_abcdefghijklmnopqrstuvwxyz123456");
+			expect(storedText).not.toContain("sk_live_12345678901234567890");
+			expect(storedText).toContain("[REDACTED]");
+
+			const detail = await handlePlatformRequest(apiRequest(`/api/orgs/${org.id}/chat/conversations/${conversationId}`, {
+				session: userSession
+			}), test.env, test.ctx as never);
+			const detailText = JSON.stringify(await detail.json());
+			expect(detailText).not.toContain("hunter2secretvalue");
+			expect(detailText).not.toContain("agm_abcdefghijklmnopqrstuvwxyz123456");
+			expect(detailText).not.toContain("sk_live_12345678901234567890");
+
+			test.db.execute("UPDATE organizations SET chat_audit_enabled = 1 WHERE id = ?", org.id);
+			const audit = await handlePlatformRequest(apiRequest(`/api/orgs/${org.id}/chat/audit?reason=password=hunter2secretvalue`, {
+				session: adminSession
+			}), test.env, test.ctx as never);
+			expect(audit.status).toBe(200);
+			const auditText = JSON.stringify(await audit.json());
+			expect(auditText).not.toContain("hunter2secretvalue");
+			expect(auditText).not.toContain("agm_abcdefghijklmnopqrstuvwxyz123456");
+			expect(auditText).not.toContain("sk_live_12345678901234567890");
+
+			const exported = await handlePlatformRequest(apiRequest(`/api/orgs/${org.id}/chat/audit/export`, {
+				method: "POST",
+				session: adminSession,
+				body: { reason: "Bearer agm_abcdefghijklmnopqrstuvwxyz123456" }
+			}), test.env, test.ctx as never);
+			expect(exported.status).toBe(200);
+			const exportedText = JSON.stringify(await exported.json());
+			expect(exportedText).not.toContain("hunter2secretvalue");
+			expect(exportedText).not.toContain("agm_abcdefghijklmnopqrstuvwxyz123456");
+			expect(exportedText).not.toContain("sk_live_12345678901234567890");
+		} finally {
+			test.cleanup();
+		}
+	});
+
 	it("enforces per-user and per-organization conversation isolation", async () => {
 		const { test, orgA, orgB, sessionA, sessionC, sessionB } = await setupChat();
 		try {
