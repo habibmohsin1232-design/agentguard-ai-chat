@@ -2108,22 +2108,22 @@ async function organizationRoute(request: Request, env: Env, url: URL, parts: st
 			}
 			return fail("Method not allowed", 405);
 		}
+		if (parts.length === 5 && parts[4] === "audit" && request.method === "GET") {
+			const auth = await requireRole(env, request, orgId, "audit:read");
+			if (auth instanceof Response) return auth;
+			return listChatAudit(request, env, orgId, auth.session);
+		}
+		if (parts.length === 5 && parts[4] === "audit" && request.method === "POST") {
+			const auth = await requireRole(env, request, orgId, "audit:read");
+			if (auth instanceof Response) return auth;
+			return exportChatAudit(request, env, orgId, auth.session);
+		}
+		if (parts.length === 5 && parts[4] === "audit-config" && request.method === "PATCH") {
+			const auth = await requireRole(env, request, orgId, "org:manage");
+			if (auth instanceof Response) return auth;
+			return updateChatAuditConfig(request, env, orgId, auth.session);
+		}
 		return fail("Not found", 404);
-	}
-	if (endpoint === "chat" && parts.length === 5 && parts[4] === "audit" && request.method === "GET") {
-		const auth = await requireRole(env, request, orgId, "audit:read");
-		if (auth instanceof Response) return auth;
-		return listChatAudit(request, env, orgId, auth.session);
-	}
-	if (endpoint === "chat" && parts.length === 5 && parts[4] === "audit" && request.method === "POST") {
-		const auth = await requireRole(env, request, orgId, "audit:read");
-		if (auth instanceof Response) return auth;
-		return exportChatAudit(request, env, orgId, auth.session);
-	}
-	if (endpoint === "chat" && parts.length === 5 && parts[4] === "audit-config" && request.method === "PATCH") {
-		const auth = await requireRole(env, request, orgId, "org:manage");
-		if (auth instanceof Response) return auth;
-		return updateChatAuditConfig(request, env, orgId, auth.session);
 	}
 	if (endpoint === "api-keys" && parts.length === 4) {
 		const auth = await requireRole(env, request, orgId, "org:manage");
