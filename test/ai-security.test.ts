@@ -319,6 +319,8 @@ describe("MCP server discovery and governance", () => {
 
 			const badTools = await handlePlatformRequest(apiRequest(`/api/orgs/${org.id}/ai/mcp/${createdBody.mcpServer.id}`, { method: "PATCH", session: ownerSession, body: { approvedTools: ["delete_everything"] } }), test.env, test.ctx as never);
 			expect(badTools.status).toBe(400);
+			const analystCannotApprove = await handlePlatformRequest(apiRequest(`/api/orgs/${org.id}/ai/mcp/${createdBody.mcpServer.id}`, { method: "PATCH", session: analystSession, body: { approvalStatus: "approved", approvedTools: ["read_file"] } }), test.env, test.ctx as never);
+			expect(analystCannotApprove.status).toBe(403);
 
 			const approved = await handlePlatformRequest(apiRequest(`/api/orgs/${org.id}/ai/mcp/${createdBody.mcpServer.id}`, { method: "PATCH", session: ownerSession, body: { approvalStatus: "approved", approvedTools: ["read_file"] } }), test.env, test.ctx as never);
 			expect(approved.status).toBe(200);
