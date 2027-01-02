@@ -2869,7 +2869,7 @@ async function stripeWebhook(request: Request, env: Env): Promise<Response> {
 		await logEvent(env, organizationId, null, "billing.webhook_processed", { provider: "stripe", event_type: eventType, event_id: eventId, status: eventActivates ? "active" : eventSuspends ? "suspended" : "received" });
 	}
 
-	const finalized = await env.DB.prepare("UPDATE billing_webhook_events SET processed_at = ?, status = 'processed' WHERE id = ? AND status = 'processing' AND payload_hash = ?").bind(nowSeconds(), webhookEventId, payloadHash).run();
+	const finalized = await env.DB.prepare("UPDATE billing_webhook_events SET processed_at = ?, status = 'processed' WHERE id = ? AND status = 'processing' AND payload_hash = ? AND received_at = ?").bind(nowSeconds(), webhookEventId, payloadHash, claimTime).run();
 	if ((finalized.meta.changes ?? 0) !== 1) throw new Error("Stripe webhook processing lease was lost before finalization");
 	if (organizationId) {
 		await logEvent(env, organizationId, null, "billing.webhook_received", { provider: "stripe", event_type: eventType, event_id: eventId });
