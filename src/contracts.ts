@@ -315,27 +315,32 @@ export interface ContractExpirationSummary {
 // a consistent audit + SIEM outbox event through recordAuditEvent.
 export async function runScheduledContractExpiry(env: Env, now: number = nowSeconds()): Promise<ContractExpirationSummary> {
   const summary: ContractExpirationSummary = { expired: 0, failed: 0 };
-  const candidates = await env.DB.prepare(
-    "SELECT organization_id, contract_reference, plan_code, effective_until FROM organization_contracts " +
-    "WHERE status = 'active' AND effective_until IS NOT NULL AND effective_until <= ? " +
-    "ORDER BY effective_until ASC, organization_id ASC"
-  ).bind(now).all<{ organization_id: string; contract_reference: string; plan_code: EnterprisePlanCode; effective_until: number }>();
-  for (const candidate of candidates.results) {
-    try {
-      const updated = await env.DB.prepare(
-        "UPDATE organization_contracts SET status = 'expired', updated_at = ? " +
-        "WHERE organization_id = ? AND status = 'active' AND effective_until IS NOT NULL AND effective_until <= ?"
-      ).bind(now, candidate.organization_id, now).run();
-      if ((updated.meta.changes ?? 0) !== 1) continue;
-      await recordAuditEvent(env, candidate.organization_id, null, "contract.expired", {
-        contract_reference: candidate.contract_reference,
-        plan_code: candidate.plan_code,
-        effective_until: candidate.effective_until
-      }, { createdAt: now });
-      summary.expired += 1;
-    } catch (error) {
-      summary.failed += 1;
-      console.error("contract_expiry_failed", candidate.organization_id, error instanceof Error ? error.message : error);
+  let lastOrganizationId = "";
+  while (true) {
+    const page = await env.DB.prepare(
+      "SELECT organization_id, contract_reference, plan_code, effective_until FROM organization_contracts " +
+      "WHERE organization_id > ? AND status = 'active' AND effective_until IS NOT NULL AND effective_until <= ? " +
+      "ORDER BY organization_id ASC LIMIT 100"
+    ).bind(lastOrganizationId, now).all<{ organization_id: string; contract_reference: string; plan_code: EnterprisePlanCode; effective_until: number }>();
+    if (page.results.length === 0) break;
+    for (const candidate of page.results) {
+      lastOrganizationId = candidate.organization_id;
+      try {
+        const updated = await env.DB.prepare(
+          "UPDATE organization_contracts SET status = 'expired', updated_at = ? " +
+          "WHERE organization_id = ? AND status = 'active' AND effective_until IS NOT NULL AND effective_until <= ?"
+        ).bind(now, candidate.organization_id, now).run();
+        if ((updated.meta.changes ?? 0) !== 1) continue;
+        await recordAuditEvent(env, candidate.organization_id, null, "contract.expired", {
+          contract_reference: candidate.contract_reference,
+          plan_code: candidate.plan_code,
+          effective_until: candidate.effective_until
+        }, { createdAt: now });
+        summary.expired += 1;
+      } catch (error) {
+        summary.failed += 1;
+        console.error("contract_expiry_failed", error instanceof Error ? error.name : "UnknownError");
+      }
     }
   }
   return summary;
