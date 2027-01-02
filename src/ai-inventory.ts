@@ -378,6 +378,7 @@ export async function ingestDiscoveredAiAssets(request: Request, env: Env): Prom
 		if (!assetKind || !(AI_ASSET_KINDS as readonly string[]).includes(assetKind)) return fail("assetKind is invalid", 400);
 		const fingerprint = asString(entry.fingerprint, 200);
 		if (!fingerprint || !/^[A-Za-z0-9._:-]{1,200}$/.test(fingerprint)) return fail("fingerprint must be a stable opaque identifier of 1 to 200 characters", 400);
+		if (fingerprint.startsWith("monitoring-asset:")) return fail("The monitoring-asset fingerprint prefix is reserved", 400);
 		if (fingerprints.has(fingerprint)) return fail("A discovery batch cannot contain duplicate fingerprints", 400);
 		fingerprints.add(fingerprint);
 
@@ -582,6 +583,7 @@ export async function createAiAsset(request: Request, env: Env, orgId: string, s
 	const assetKind = asString(input.assetKind, 40);
 	if (!assetKind || !(AI_ASSET_KINDS as readonly string[]).includes(assetKind)) return fail("assetKind is invalid", 400);
 	const fingerprint = asString(input.fingerprint, 200) ?? `${assetKind}:${name}`.slice(0, 200);
+	if (fingerprint.startsWith("monitoring-asset:")) return fail("The monitoring-asset fingerprint prefix is reserved", 400);
 	const environment = input.environment === undefined ? "production" : asString(input.environment, 20);
 	if (!environment || !(AI_ENVIRONMENTS as readonly string[]).includes(environment)) return fail("environment is invalid", 400);
 	const discoverySource = input.discoverySource === undefined ? "manual" : asString(input.discoverySource, 20);
