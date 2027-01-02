@@ -108,7 +108,7 @@ describe("enterprise contracts, entitlements, and usage metering", () => {
       expect((await platformContractCall(test, org.id, "PUT", { ...validContract, status: "cancelled" })).status).toBe(400);
       expect((await platformContractCall(test, org.id, "PUT", { ...validContract, contractReference: "" })).status).toBe(400);
       expect((await platformContractCall(test, org.id, "PUT", { ...validContract, effectiveFrom: 100, effectiveUntil: 90 })).status).toBe(400);
-      expect((await call(ownerSession, org.id, "DELETE", {})).status).toBe(400);
+      expect((await call(ownerSession, org.id, "DELETE", {})).status).toBe(403);
 
       const saved = await platformContractCall(test, org.id, "PUT", validContract);
       expect(saved.status).toBe(200);
