@@ -1179,7 +1179,34 @@ paths:
         "200":
           description: Contract summary
     put:
-      summary: Configure contract
+      summary: Customer contract changes are disabled
+      description: Organization members cannot grant, upgrade, suspend, or remove paid entitlements. Use the protected platform billing operations endpoint.
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      responses:
+        "403":
+          description: Contract changes are managed by AgentGuard billing operations
+    delete:
+      summary: Customer contract removal is disabled
+      parameters:
+        - in: path
+          name: orgId
+          required: true
+          schema:
+            type: string
+      responses:
+        "403":
+          description: Contract changes are managed by AgentGuard billing operations
+  /api/platform/orgs/{orgId}/contract:
+    put:
+      summary: Provision or update an externally invoiced enterprise contract
+      description: Trusted platform operators only. Requires the platformAdminBearer credential and must never be exposed to a customer browser.
+      security:
+        - platformAdminBearer: []
       parameters:
         - in: path
           name: orgId
@@ -1194,9 +1221,15 @@ paths:
               $ref: "#/components/schemas/ContractConfigRequest"
       responses:
         "200":
-          description: Contract configured
+          description: Contract provisioned or updated
+        "403":
+          description: Platform administrator authorization required
+        "503":
+          description: Platform billing administration is not configured
     delete:
-      summary: Remove contract
+      summary: Remove an externally invoiced enterprise contract
+      security:
+        - platformAdminBearer: []
       parameters:
         - in: path
           name: orgId
@@ -1212,6 +1245,10 @@ paths:
       responses:
         "200":
           description: Contract removed
+        "403":
+          description: Platform administrator authorization required
+        "503":
+          description: Platform billing administration is not configured
   /api/orgs/{orgId}/usage:
     get:
       summary: Usage status
@@ -2533,6 +2570,10 @@ components:
       type: http
       scheme: bearer
       bearerFormat: agm_ per-asset monitoring and discovery collector credential
+    platformAdminBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: agp_ plus 256-bit hex platform administration token
   schemas:
     Error:
       type: object
@@ -2629,6 +2670,12 @@ components:
           type: integer
         chatRetentionDays:
           type: ["integer", "null"]
+          minimum: 1
+          maximum: 365
+        aiSecurityRetentionDays:
+          type: integer
+          minimum: 1
+          maximum: 3650
         requireMfa:
           type: boolean
     OrganizationDeleteRequest:
