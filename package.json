@@ -44,5 +44,10 @@
 	},
 	"dependencies": {
 		"@node-saml/node-saml": "^5.3.0"
+	},
+	"overrides": {
+		"miniflare": {
+			"ws": "8.23.4"
+		}
 	}
 }
