@@ -97,6 +97,8 @@ describe("AI security platform API authorization and tenant isolation", () => {
 			const ownerAllowed = await createAiAsset(test, ownerSession, org.id, { name: "Owner Agent", assetKind: "ai_agent" });
 			expect(ownerAllowed.status).toBe(201);
 			const ownerAsset = await ownerAllowed.json() as { asset: { id: string } };
+			const stepUpAt = Math.floor(Date.now() / 1000);
+			test.db.execute("UPDATE sessions SET step_up_at = ? WHERE id IN (?, ?)", stepUpAt, analystSession.sessionId, ownerSession.sessionId);
 			const analystCannotApproveExisting = await handlePlatformRequest(apiRequest("/api/orgs/" + org.id + "/ai/assets/" + ownerAsset.asset.id, {
 				method: "PATCH", session: analystSession, body: { sanctioned: true }
 			}), test.env, test.ctx as never);
