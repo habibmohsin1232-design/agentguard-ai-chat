@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { handlePlatformRequest } from "../src/platform";
 import { runScheduledAiSecurity } from "../src/ai-runtime";
+import { exportOrganizationData } from "../src/lifecycle";
 import { apiRequest, createTestEnv, seedMembership, seedOrganization, seedSession, seedUser } from "./helpers/platform";
 import type { TestEnvironment } from "./helpers/platform";
 
@@ -8,10 +9,7 @@ import type { TestEnvironment } from "./helpers/platform";
  * Integration tests for the enterprise AI security platform: discovery and
  * inventory, shadow AI, MCP governance, posture assessment, workflow tracing,
  * runtime inspection, the advisory AI gateway boundary, human-approved
- * enforcement, incident investigation and forensics, and the scheduled sweep.
- *
- * These tests are written but intentionally NOT executed in this phase. They
- * assert the defensive, read-only boundary and tenant isolation throughout.
+ * enforcement, incident investigation, forensics, retention and data export.
  */
 
 afterEach(() => {
@@ -685,6 +683,80 @@ describe("AI security evidence retention", () => {
 			expect(test.db.query("SELECT id FROM ai_policies WHERE id = 'retention-policy'")).toHaveLength(1);
 			expect(test.db.query("SELECT id FROM ai_enforcement_approvals WHERE id = 'retention-pending-approval'")).toHaveLength(1);
 			expect(test.db.query("SELECT id FROM audit_logs WHERE organization_id = ? AND event_type = 'ai.scheduled_retention_purged'", org.id)).toHaveLength(1);
+		} finally {
+			test.cleanup();
+		}
+	});
+});
+
+describe("AI security organization export", () => {
+	it("exports tenant AI records and redacted evidence without secret columns", async () => {
+		const { test, org } = await setup();
+		try {
+			const now = Math.floor(Date.now() / 1000);
+			test.db.execute(
+				"INSERT INTO ai_assets (id, organization_id, fingerprint, name, asset_kind, metadata_json, first_seen_at, last_seen_at, created_at, updated_at) VALUES (?, ?, ?, ?, 'ai_agent', '{}', ?, ?, ?, ?)",
+				"export-ai-asset", org.id, "export-ai-fingerprint", "Export Agent", now, now, now, now
+			);
+			test.db.execute(
+				"INSERT INTO ai_security_findings (id, organization_id, asset_id, rule_id, category, title, severity, evidence, recommendation, status, first_seen_at, last_seen_at, created_at, updated_at) VALUES (?, ?, ?, ?, 'runtime', ?, 'medium', 'redacted evidence', 'Review safely', 'open', ?, ?, ?, ?)",
+				"export-ai-finding", org.id, "export-ai-asset", "export-rule", "Export finding", now, now, now, now
+			);
+			test.db.execute(
+				"INSERT INTO ai_mcp_servers (id, organization_id, name, endpoint, approval_status, first_seen_at, last_seen_at, created_at, updated_at) VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?)",
+				"export-mcp", org.id, "Export MCP", "https://mcp.example.test/rpc", now, now, now, now
+			);
+			test.db.execute(
+				"INSERT INTO ai_traces (id, organization_id, trace_ref, actor_type, intent, status, step_count, tool_call_count, risk_score, risk_severity, intent_alignment, started_at, ended_at, summary, metadata_json, created_at) VALUES (?, ?, ?, 'agent', 'review', 'completed', 1, 0, 10, 'low', 'aligned', ?, ?, 'redacted trace summary', '{}', ?)",
+				"export-trace", org.id, "export-trace-ref", now, now, now
+			);
+			test.db.execute(
+				"INSERT INTO ai_trace_steps (id, organization_id, trace_id, step_index, step_type, name, redacted_evidence_json, occurred_at) VALUES (?, ?, ?, 0, 'request', 'Export step', '{}', ?)",
+				"export-trace-step", org.id, "export-trace", now
+			);
+			test.db.execute(
+				"INSERT INTO ai_inspections (id, organization_id, idempotency_key, direction, content_type, byte_size, redacted_excerpt, severity, risk_score, policy_decision, source, created_at) VALUES (?, ?, ?, 'prompt', 'text', 10, 'redacted excerpt', 'low', 5, 'recorded', 'test', ?)",
+				"export-inspection", org.id, "export-inspection-key", now
+			);
+			test.db.execute(
+				"INSERT INTO ai_policies (id, organization_id, name, description, policy_type, enabled, enforcement_mode, severity, rules_json, created_at, updated_at) VALUES (?, ?, ?, '', 'custom', 1, 'monitor', 'low', '{}', ?, ?)",
+				"export-policy", org.id, "Export policy", now, now
+			);
+			test.db.execute(
+				"INSERT INTO ai_incidents (id, organization_id, dedupe_key, title, category, severity, status, risk_score, first_seen_at, last_seen_at, occurrence_count, created_at, updated_at) VALUES (?, ?, ?, ?, 'other', 'low', 'open', 5, ?, ?, 1, ?, ?)",
+				"export-incident", org.id, "export-incident-key", "Export incident", now, now, now, now
+			);
+			test.db.execute(
+				"INSERT INTO ai_incident_history (id, organization_id, incident_id, action, note, created_at) VALUES (?, ?, ?, 'opened', 'redacted history note', ?)",
+				"export-incident-history", org.id, "export-incident", now
+			);
+			test.db.execute(
+				"INSERT INTO ai_gateway_config (organization_id, mode, mcp_deny_by_default, require_mcp_auth, allow_blocking, created_at, updated_at) VALUES (?, 'monitor', 1, 1, 0, ?, ?)",
+				org.id, now, now
+			);
+			test.db.execute(
+				"INSERT INTO ai_enforcement_approvals (id, organization_id, action, target_type, target_id, reason, status, requested_at, decision_note, created_at, updated_at) VALUES (?, ?, 'block', 'asset', 'export-ai-asset', '', 'pending', ?, '', ?, ?)",
+				"export-approval", org.id, now, now, now
+			);
+
+			const exported = await exportOrganizationData(test.env, org.id);
+			expect(exported).not.toBeNull();
+			expect(exported?.aiAssets).toHaveLength(1);
+			expect(exported?.aiSecurityFindings).toHaveLength(1);
+			expect(exported?.aiMcpServers).toHaveLength(1);
+			expect(exported?.aiTraces).toHaveLength(1);
+			expect(exported?.aiTraceSteps).toHaveLength(1);
+			expect(exported?.aiInspections[0]).toMatchObject({ id: "export-inspection", redacted_excerpt: "redacted excerpt" });
+			expect(exported?.aiPolicies).toHaveLength(1);
+			expect(exported?.aiIncidents).toHaveLength(1);
+			expect(exported?.aiIncidentHistory).toHaveLength(1);
+			expect(exported?.aiGateway).toMatchObject({ mode: "monitor" });
+			expect(exported?.aiEnforcementApprovals).toHaveLength(1);
+			const serialized = JSON.stringify(exported);
+			expect(serialized).not.toContain("token_hash");
+			expect(serialized).not.toContain("secret_encrypted");
+			expect(serialized).not.toContain("client_secret_encrypted");
+			expect(serialized).not.toContain("signing_secret_encrypted");
 		} finally {
 			test.cleanup();
 		}
