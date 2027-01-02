@@ -192,7 +192,10 @@ function mfaCookie(value: string, maxAge: number): string {
 }
 
 function oidcCookie(value: string, maxAge: number): string {
-	return makeCookie(OIDC_COOKIE, value, maxAge);
+	// OIDC returns to this app through a top-level cross-site GET navigation.
+	// Lax sends the short-lived state-binding cookie on that navigation while
+	// keeping it out of cross-site subresource and POST requests.
+	return `${OIDC_COOKIE}=${value}; Path=/; Max-Age=${maxAge}; HttpOnly; Secure; SameSite=Lax`;
 }
 
 function samlCookie(value: string, maxAge: number): string {
@@ -335,20 +338,9 @@ async function limited(env: Env, request: Request, action: string, identity = ""
 	const key = await sha256(`${action}\n${ip}\n${identity}`);
 	const now = nowSeconds();
 	const windowStart = now - (now % 900);
-	try {
-		await env.DB.batch([
-			env.DB.prepare("DELETE FROM rate_limits WHERE expires_at <= ?").bind(now),
-			env.DB.prepare("DELETE FROM sessions WHERE expires_at <= ?").bind(now),
-			env.DB.prepare("DELETE FROM password_resets WHERE expires_at <= ? OR used_at IS NOT NULL").bind(now),
-			env.DB.prepare("DELETE FROM invitations WHERE expires_at <= ? OR (accepted_at IS NOT NULL AND accepted_at <= ?)").bind(now, now - 30 * 86400),
-			env.DB.prepare("DELETE FROM mfa_challenges WHERE expires_at <= ?").bind(now),
-			env.DB.prepare("DELETE FROM oidc_login_states WHERE expires_at <= ?").bind(now),
-			env.DB.prepare("DELETE FROM saml_login_states WHERE expires_at <= ?").bind(now),
-			env.DB.prepare("DELETE FROM saml_cache WHERE expires_at <= ?").bind(now * 1000)
-		]);
-	} catch (error) {
-		logInternalError(request, "rate_limit_cleanup", error);
-	}
+	// Expired global records are removed by runScheduledMaintenance. Keep the
+	// request hot path to one atomic counter UPSERT; doing broad table cleanup
+	// for every limited request creates unnecessary D1 writes and lock pressure.
 	const row = await env.DB.prepare(
 		"INSERT INTO rate_limits (key_hash, window_start, count, expires_at) VALUES (?, ?, 1, ?) " +
 		"ON CONFLICT(key_hash, window_start) DO UPDATE SET count = rate_limits.count + 1, expires_at = excluded.expires_at " +
