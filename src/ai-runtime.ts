@@ -524,33 +524,39 @@ export async function runScheduledAiSecurity(env: Env, now = nowSeconds()): Prom
 			"UPDATE ai_enforcement_approvals SET status = 'expired', updated_at = ? WHERE status = 'pending' AND expires_at IS NOT NULL AND expires_at <= ?"
 		).bind(now, now).run();
 		result.approvalsExpired = expired.meta.changes ?? 0;
-		const organizations = await env.DB.prepare("SELECT id FROM organizations ORDER BY id").all<{ id: string }>();
-		const windowStart = now - ANOMALY_WINDOW_SECONDS;
-		for (const organization of organizations.results) {
-			try {
-				const flagged = await env.DB.prepare(
-					"SELECT COUNT(*) AS count FROM ai_inspections WHERE organization_id = ? AND severity IN ('high', 'medium') AND created_at >= ?"
-				).bind(organization.id, windowStart).first<{ count: number }>();
-				const count = Number(flagged?.count ?? 0);
-				if (count >= ANOMALY_FLAGGED_THRESHOLD) {
-					const severity = anomalySeverityForCount(count, ANOMALY_FLAGGED_THRESHOLD);
-					const opened = await upsertAiIncident(env, organization.id, {
-						dedupeKey: "anomaly:inspection-spike",
-						title: "Elevated AI inspection risk volume",
-						description: `${count} flagged AI inspections in the last 60 minutes.`,
-						category: "anomaly",
-						severity,
-						riskScore: severity === "high" ? 80 : severity === "medium" ? 55 : 30
-					}, { now });
-					if (opened.opened) result.anomaliesOpened += 1;
+		let lastOrganizationId = "";
+		while (true) {
+			const page = await env.DB.prepare(
+				"SELECT id FROM organizations WHERE id > ? ORDER BY id LIMIT 100"
+			).bind(lastOrganizationId).all<{ id: string }>();
+			if (page.results.length === 0) break;
+			for (const organization of page.results) {
+				lastOrganizationId = organization.id;
+				try {
+					const flagged = await env.DB.prepare(
+						"SELECT COUNT(*) AS count FROM ai_inspections WHERE organization_id = ? AND severity IN ('high', 'medium') AND created_at >= ?"
+					).bind(organization.id, windowStart).first<{ count: number }>();
+					const count = Number(flagged?.count ?? 0);
+					if (count >= ANOMALY_FLAGGED_THRESHOLD) {
+						const severity = anomalySeverityForCount(count, ANOMALY_FLAGGED_THRESHOLD);
+						const opened = await upsertAiIncident(env, organization.id, {
+							dedupeKey: "anomaly:inspection-spike",
+							title: "Elevated AI inspection risk volume",
+							description: `${count} flagged AI inspections in the last 60 minutes.`,
+							category: "anomaly",
+							severity,
+							riskScore: severity === "high" ? 80 : severity === "medium" ? 55 : 30
+						}, { now });
+						if (opened.opened) result.anomaliesOpened += 1;
+					}
+					await recordAuditEvent(env, organization.id, null, "ai.scheduled_sweep_completed", {
+						bucket_start: bucketStart,
+						flagged_inspections: count
+					}, { createdAt: now, queueOutbox: false, eventId: `ai-scheduled:${organization.id}:${bucketStart}`, idempotent: true });
+				} catch (error) {
+					result.failedOrganizations += 1;
+					console.error(JSON.stringify({ event: "ai_scheduled_sweep_failed", bucketStart, errorName: error instanceof Error ? error.name : "UnknownError" }));
 				}
-				await recordAuditEvent(env, organization.id, null, "ai.scheduled_sweep_completed", {
-					bucket_start: bucketStart,
-					flagged_inspections: count
-				}, { createdAt: now, queueOutbox: false, eventId: `ai-scheduled:${organization.id}:${bucketStart}`, idempotent: true });
-			} catch (error) {
-				result.failedOrganizations += 1;
-				console.error(JSON.stringify({ event: "ai_scheduled_sweep_failed", bucketStart, errorName: error instanceof Error ? error.name : "UnknownError" }));
 			}
 		}
 		return result;
