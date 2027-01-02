@@ -2605,6 +2605,7 @@ async function organizationRoute(request: Request, env: Env, url: URL, parts: st
 					chat_audit_enabled: organization.chat_audit_enabled === 1,
 					require_mfa: organization.require_mfa === 1,
 					effective_chat_retention_days: parseBoundedDays(organization.chat_retention_days, 1, MAX_CHAT_RETENTION_DAYS) ?? deploymentChatRetentionDays(env),
+					effective_ai_security_retention_days: organization.ai_security_retention_days,
 					role: auth.role
 				})
 				: fail("Organization not found", 404);
@@ -2674,7 +2675,7 @@ async function organizationRoute(request: Request, env: Env, url: URL, parts: st
 			values.push(orgId);
 			await env.DB.prepare(`UPDATE organizations SET ${updates.join(", ")} WHERE id = ?`).bind(...values).run();
 			await logEvent(env, orgId, auth.session.user.id, "organization.updated", { assessment_retention_days: retentionDays, chat_retention_days: chatRetentionDays, ai_security_retention_days: aiSecurityRetentionDays, require_mfa: requireMfa });
-			return json({ id: orgId, name, assessment_retention_days: retentionDays, chat_retention_days: chatRetentionDays, ai_security_retention_days: aiSecurityRetentionDays, effective_chat_retention_days: parseBoundedDays(chatRetentionDays, 1, MAX_CHAT_RETENTION_DAYS) ?? deploymentChatRetentionDays(env), require_mfa: requireMfa, role: auth.role });
+			return json({ id: orgId, name, assessment_retention_days: retentionDays, chat_retention_days: chatRetentionDays, ai_security_retention_days: aiSecurityRetentionDays, effective_chat_retention_days: parseBoundedDays(chatRetentionDays, 1, MAX_CHAT_RETENTION_DAYS) ?? deploymentChatRetentionDays(env), effective_ai_security_retention_days: aiSecurityRetentionDays, require_mfa: requireMfa, role: auth.role });
 		}
 		if (request.method === "DELETE") {
 			const auth = await requireRole(env, request, orgId, "org:manage");
