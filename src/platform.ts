@@ -2598,7 +2598,7 @@ async function organizationRoute(request: Request, env: Env, url: URL, parts: st
 		if (request.method === "GET") {
 			const auth = await requireRole(env, request, orgId, "org:read");
 			if (auth instanceof Response) return auth;
-			const organization = await env.DB.prepare("SELECT id, name, created_at, assessment_retention_days, chat_retention_days, chat_audit_enabled, require_mfa FROM organizations WHERE id = ?").bind(orgId).first<{ id: string; name: string; created_at: number; assessment_retention_days: number; chat_retention_days: number | null; chat_audit_enabled: number; require_mfa: number }>();
+			const organization = await env.DB.prepare("SELECT id, name, created_at, assessment_retention_days, chat_retention_days, monitoring_retention_days, ai_security_retention_days, chat_audit_enabled, require_mfa FROM organizations WHERE id = ?").bind(orgId).first<{ id: string; name: string; created_at: number; assessment_retention_days: number; chat_retention_days: number | null; monitoring_retention_days: number; ai_security_retention_days: number; chat_audit_enabled: number; require_mfa: number }>();
 			return organization
 				? json({
 					...organization,
@@ -2614,11 +2614,12 @@ async function organizationRoute(request: Request, env: Env, url: URL, parts: st
 			if (auth instanceof Response) return auth;
 			const input = await bodyJson(request);
 			if (input instanceof Response) return input;
-			const current = await env.DB.prepare("SELECT name, assessment_retention_days, chat_retention_days, require_mfa FROM organizations WHERE id = ?").bind(orgId).first<{ name: string; assessment_retention_days: number; chat_retention_days: number | null; require_mfa: number }>();
+			const current = await env.DB.prepare("SELECT name, assessment_retention_days, chat_retention_days, ai_security_retention_days, require_mfa FROM organizations WHERE id = ?").bind(orgId).first<{ name: string; assessment_retention_days: number; chat_retention_days: number | null; ai_security_retention_days: number; require_mfa: number }>();
 			if (!current) return fail("Organization not found", 404);
 			let name = current.name;
 			let retentionDays = current.assessment_retention_days;
 			let chatRetentionDays = current.chat_retention_days;
+			let aiSecurityRetentionDays = current.ai_security_retention_days;
 			let requireMfa = current.require_mfa === 1;
 			const updates: string[] = [];
 			const values: unknown[] = [];
@@ -2654,6 +2655,15 @@ async function organizationRoute(request: Request, env: Env, url: URL, parts: st
 					values.push(chatRetentionDays);
 				}
 			}
+			if (Object.prototype.hasOwnProperty.call(input, "aiSecurityRetentionDays")) {
+				const aiRetentionInput = input.aiSecurityRetentionDays;
+				if (typeof aiRetentionInput !== "number" || !Number.isInteger(aiRetentionInput) || aiRetentionInput < 1 || aiRetentionInput > 3650) {
+					return fail("AI security retention days must be an integer from 1 to 3650", 400);
+				}
+				aiSecurityRetentionDays = aiRetentionInput;
+				updates.push("ai_security_retention_days = ?");
+				values.push(aiSecurityRetentionDays);
+			}
 			if (Object.prototype.hasOwnProperty.call(input, "requireMfa")) {
 				if (typeof input.requireMfa !== "boolean") return fail("requireMfa must be a boolean", 400);
 				requireMfa = input.requireMfa;
@@ -2663,8 +2673,8 @@ async function organizationRoute(request: Request, env: Env, url: URL, parts: st
 			if (!updates.length) return fail("No organization settings were supplied", 400);
 			values.push(orgId);
 			await env.DB.prepare(`UPDATE organizations SET ${updates.join(", ")} WHERE id = ?`).bind(...values).run();
-			await logEvent(env, orgId, auth.session.user.id, "organization.updated", { assessment_retention_days: retentionDays, chat_retention_days: chatRetentionDays, require_mfa: requireMfa });
-			return json({ id: orgId, name, assessment_retention_days: retentionDays, chat_retention_days: chatRetentionDays, effective_chat_retention_days: parseBoundedDays(chatRetentionDays, 1, MAX_CHAT_RETENTION_DAYS) ?? deploymentChatRetentionDays(env), require_mfa: requireMfa, role: auth.role });
+			await logEvent(env, orgId, auth.session.user.id, "organization.updated", { assessment_retention_days: retentionDays, chat_retention_days: chatRetentionDays, ai_security_retention_days: aiSecurityRetentionDays, require_mfa: requireMfa });
+			return json({ id: orgId, name, assessment_retention_days: retentionDays, chat_retention_days: chatRetentionDays, ai_security_retention_days: aiSecurityRetentionDays, effective_chat_retention_days: parseBoundedDays(chatRetentionDays, 1, MAX_CHAT_RETENTION_DAYS) ?? deploymentChatRetentionDays(env), require_mfa: requireMfa, role: auth.role });
 		}
 		if (request.method === "DELETE") {
 			const auth = await requireRole(env, request, orgId, "org:manage");
