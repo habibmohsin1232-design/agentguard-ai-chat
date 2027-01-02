@@ -597,8 +597,16 @@ export async function createAiAsset(request: Request, env: Env, orgId: string, s
 	}
 	const ownerName = input.ownerName === undefined ? null : asString(input.ownerName, 120);
 	if (input.ownerName !== undefined && input.ownerName !== null && ownerName === null) return fail("ownerName must be 1 to 120 characters", 400);
-	const sanctioned = input.sanctioned === undefined ? true : input.sanctioned;
+	const sanctioned = input.sanctioned === undefined ? false : input.sanctioned;
 	if (typeof sanctioned !== "boolean") return fail("sanctioned must be a boolean", 400);
+	if (sanctioned) {
+		const member = await env.DB.prepare(
+			"SELECT role FROM organization_members WHERE organization_id = ? AND user_id = ?"
+		).bind(orgId, session.user.id).first<{ role: string }>();
+		if (!member || !["owner", "admin"].includes(member.role)) {
+			return fail("Only an organization owner or admin can approve an AI asset", 403);
+		}
+	}
 	const dataClasses = readStringArrayField(input, "dataClasses");
 	if (dataClasses === null) return fail("dataClasses must be an array of strings", 400);
 	const capabilities = readStringArrayField(input, "capabilities");
@@ -688,7 +696,16 @@ export async function updateAiAsset(request: Request, env: Env, orgId: string, a
 	let sanctioned = asset.sanctioned;
 	if (input.sanctioned !== undefined) {
 		if (typeof input.sanctioned !== "boolean") return fail("sanctioned must be a boolean", 400);
-		sanctioned = input.sanctioned ? 1 : 0;
+		const nextSanctioned = input.sanctioned ? 1 : 0;
+		if (nextSanctioned !== asset.sanctioned) {
+			const member = await env.DB.prepare(
+				"SELECT role FROM organization_members WHERE organization_id = ? AND user_id = ?"
+			).bind(orgId, session.user.id).first<{ role: string }>();
+			if (!member || !["owner", "admin"].includes(member.role)) {
+				return fail("Only an organization owner or admin can change AI asset approval", 403);
+			}
+		}
+		sanctioned = nextSanctioned;
 	}
 	let state = asset.state;
 	if (input.state !== undefined) {
