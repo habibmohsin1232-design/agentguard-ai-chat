@@ -174,6 +174,105 @@ describe("AI asset discovery, inventory, posture and shadow AI", () => {
 	});
 });
 
+describe("Collector-driven AI asset discovery", () => {
+	it("ingests tenant-scoped discoveries, redacts metadata, defaults to shadow AI, and upserts by fingerprint", async () => {
+		const { test, org, otherOrg, ownerSession, otherSession } = await setup();
+		try {
+			const collector = await createMonitoringAsset(test, ownerSession, org.id, "AI Discovery Collector");
+			const payload = {
+				organizationId: otherOrg.id,
+				assets: [{
+					fingerprint: "endpoint:customer-support-agent-01",
+					name: "Customer Support Agent",
+					assetKind: "ai_agent",
+					environment: "production",
+					discoverySource: "endpoint",
+					vendor: "Example AI",
+					capabilities: ["shell", "file_write"],
+					dataClasses: ["credentials", "customer_data"],
+					metadata: { provider: "example", access_token: "ghp_123456789012345678901234" },
+					sanctioned: true
+				}]
+			};
+			const ingested = await handlePlatformRequest(apiRequest("/api/ai/discovery/ingest", {
+				body: payload,
+				headers: { Authorization: `Bearer ${collector.ingestToken}`, "cf-connecting-ip": "203.0.113.40" },
+				origin: false
+			}), test.env, test.ctx as never);
+			expect(ingested.status).toBe(201);
+			const body = await ingested.json() as {
+				assetsDiscovered: number;
+				assetsUpdated: number;
+				assets: Array<{ id: string; name: string; discoverySource: string; sanctioned: boolean; isShadow: boolean; riskSeverity: string; metadata: Record<string, unknown> }>;
+			};
+			expect(body.assetsDiscovered).toBe(1);
+			expect(body.assetsUpdated).toBe(0);
+			expect(body.assets).toHaveLength(1);
+			expect(body.assets[0].discoverySource).toBe("endpoint");
+			expect(body.assets[0].sanctioned).toBe(false);
+			expect(body.assets[0].isShadow).toBe(true);
+			expect(body.assets[0].riskSeverity).toBe("high");
+			expect(body.assets[0].metadata.access_token).toBe("[REDACTED]");
+
+			// A caller cannot override the collector's tenant with a body field.
+			const otherList = await handlePlatformRequest(apiRequest(`/api/orgs/${otherOrg.id}/ai/assets`, { session: otherSession }), test.env, test.ctx as never);
+			expect((await otherList.json() as { assets: unknown[] }).assets).toHaveLength(0);
+
+			const repeated = await handlePlatformRequest(apiRequest("/api/ai/discovery/ingest", {
+				body: { assets: [{ ...payload.assets[0], name: "Customer Support Agent v2", metadata: { provider: "example" } }] },
+				headers: { Authorization: `Bearer ${collector.ingestToken}`, "cf-connecting-ip": "203.0.113.40" },
+				origin: false
+			}), test.env, test.ctx as never);
+			expect(repeated.status).toBe(201);
+			const repeatedBody = await repeated.json() as { assetsDiscovered: number; assetsUpdated: number; assets: Array<{ id: string; name: string; sanctioned: boolean; isShadow: boolean }> };
+			expect(repeatedBody.assetsDiscovered).toBe(0);
+			expect(repeatedBody.assetsUpdated).toBe(1);
+			expect(repeatedBody.assets).toHaveLength(1);
+			expect(repeatedBody.assets[0].id).toBe(body.assets[0].id);
+			expect(repeatedBody.assets[0].name).toBe("Customer Support Agent v2");
+			expect(repeatedBody.assets[0].sanctioned).toBe(false);
+			expect(repeatedBody.assets[0].isShadow).toBe(true);
+		} finally {
+			test.cleanup();
+		}
+	});
+
+	it("rejects invalid discovery credentials, duplicate fingerprints, and manual-only sources", async () => {
+		const { test, org, ownerSession } = await setup();
+		try {
+			const invalidCredential = await handlePlatformRequest(apiRequest("/api/ai/discovery/ingest", {
+				body: { assets: [{ fingerprint: "asset-1", name: "Agent", assetKind: "ai_agent" }] },
+				headers: { Authorization: "Bearer agm_invalid_token_value_12345678901234567890" },
+				origin: false
+			}), test.env, test.ctx as never);
+			expect(invalidCredential.status).toBe(401);
+
+			const collector = await createMonitoringAsset(test, ownerSession, org.id, "Discovery Collector Validation");
+			const duplicate = await handlePlatformRequest(apiRequest("/api/ai/discovery/ingest", {
+				body: { assets: [
+					{ fingerprint: "duplicate-fp", name: "Agent One", assetKind: "ai_agent" },
+					{ fingerprint: "duplicate-fp", name: "Agent Two", assetKind: "ai_agent" }
+				] },
+				headers: { Authorization: `Bearer ${collector.ingestToken}` },
+				origin: false
+			}), test.env, test.ctx as never);
+			expect(duplicate.status).toBe(400);
+
+			const manualSource = await handlePlatformRequest(apiRequest("/api/ai/discovery/ingest", {
+				body: { discoverySource: "manual", assets: [{ fingerprint: "manual-fp", name: "Agent", assetKind: "ai_agent" }] },
+				headers: { Authorization: `Bearer ${collector.ingestToken}` },
+				origin: false
+			}), test.env, test.ctx as never);
+			expect(manualSource.status).toBe(400);
+
+			const assets = await handlePlatformRequest(apiRequest(`/api/orgs/${org.id}/ai/assets`, { session: ownerSession }), test.env, test.ctx as never);
+			expect((await assets.json() as { assets: unknown[] }).assets).toHaveLength(0);
+		} finally {
+			test.cleanup();
+		}
+	});
+});
+
 describe("MCP server discovery and governance", () => {
 	it("requires https endpoints, denies by default, and tracks approval", async () => {
 		const { test, org, otherOrg, ownerSession, otherSession } = await setup();
