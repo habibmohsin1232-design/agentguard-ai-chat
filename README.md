@@ -58,6 +58,7 @@ For external-invoice contract administration, set the Worker secret `PLATFORM_AD
 - `migrations/0011_ai_security.sql`: organization-scoped AI asset discovery and inventory, shadow AI and MCP discovery/governance, AI posture findings, workflow/transaction traces, runtime content inspections, enterprise AI policies, AI security incidents with an investigation timeline, the advisory AI security gateway boundary, human-approved enforcement approvals, and AI security retention.
 - `migrations/0012_tenant_integrity_and_siem_leases.sql`: database-level cross-tenant reference guards and fenced SIEM outbox leases to prevent stale workers from finalizing deliveries.
 - `migrations/0013_combined_asset_entitlements.sql`: organization-wide asset limits across monitoring assets and AI inventory, with explicit monitoring-mirror links to prevent double-counting.
+- `migrations/0014_session_sso_provenance.sql`: records which successful OIDC/SAML authentication created each session so an SSO-linked account cannot use a password session to bypass organization MFA enforcement.
 
 Do not edit an already-applied migration. Do not apply migrations to a live database without explicit approval.
 
