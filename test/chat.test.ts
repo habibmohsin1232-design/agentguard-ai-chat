@@ -148,7 +148,7 @@ describe("persistent AI chat history", () => {
 			expect(auditText).not.toContain("agm_abcdefghijklmnopqrstuvwxyz123456");
 			expect(auditText).not.toContain("sk_live_12345678901234567890");
 
-			const exported = await handlePlatformRequest(apiRequest(`/api/orgs/${org.id}/chat/audit/export`, {
+			const exported = await handlePlatformRequest(apiRequest(`/api/orgs/${org.id}/chat/audit`, {
 				method: "POST",
 				session: adminSession,
 				body: { reason: "Bearer agm_abcdefghijklmnopqrstuvwxyz123456" }
