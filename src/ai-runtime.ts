@@ -8,6 +8,12 @@ import { ensureAiAssetForMonitoringAsset, type AiAssetRow } from "./ai-inventory
 import { anomalySeverityForCount, upsertAiIncident, type AiIncidentCategory } from "./ai-incidents";
 import { parseLimit, parseStringArray, severityRank } from "./ai-shared";
 import { authenticateMonitoringIngest } from "./monitoring";
+import { redactSecrets } from "./siem";
+
+function redactRuntimeText(value: string): string {
+	const redacted = redactSecrets(value);
+	return typeof redacted === "string" ? redacted : "[REDACTED]";
+}
 
 /**
  * AI security runtime boundary. AgentGuard inspects reported prompts, responses,
@@ -208,7 +214,8 @@ export async function ingestAiInspection(request: Request, env: Env): Promise<Re
 
 	const headerKey = request.headers.get("idempotency-key");
 	const rawKey = headerKey ?? input.idempotencyKey;
-	const idempotencyKey = typeof rawKey === "string" ? rawKey.trim() : "";
+	const idempotencyKeyInput = typeof rawKey === "string" ? rawKey.trim() : "";
+	const idempotencyKey = redactRuntimeText(idempotencyKeyInput);
 	if (!/^[A-Za-z0-9_.:-]{8,128}$/.test(idempotencyKey)) {
 		return fail("A valid Idempotency-Key header or idempotencyKey field is required", 400);
 	}
@@ -226,9 +233,11 @@ export async function ingestAiInspection(request: Request, env: Env): Promise<Re
 	if (typeof input.content !== "string" || input.content.length === 0) return fail("content is required", 400);
 	const contentType = input.contentType === undefined ? "text" : asString(input.contentType, 20);
 	if (!contentType || !(AI_CONTENT_TYPES as readonly string[]).includes(contentType)) return fail("contentType is invalid", 400);
-	const source = input.source === undefined ? "gateway" : asString(input.source, 100);
+	const sourceInput = input.source === undefined ? "gateway" : asString(input.source, 100);
+	const source = sourceInput === null ? null : redactRuntimeText(sourceInput);
 	if (!source) return fail("source must be 1 to 100 characters", 400);
-	const traceRef = input.traceRef === undefined ? null : asString(input.traceRef, 200);
+	const traceRefInput = input.traceRef === undefined ? null : asString(input.traceRef, 200);
+	const traceRef = traceRefInput === null ? null : redactRuntimeText(traceRefInput);
 
 	const now = nowSeconds();
 	const inspection = inspectContent(input.content, direction as InspectionDirection);
@@ -448,10 +457,12 @@ export async function requestAiApproval(request: Request, env: Env, orgId: strin
 	if (!action || !(AI_APPROVAL_ACTIONS as readonly string[]).includes(action)) return fail("action is invalid", 400);
 	const targetType = asString(input.targetType, 30);
 	if (!targetType || !(AI_APPROVAL_TARGET_TYPES as readonly string[]).includes(targetType)) return fail("targetType is invalid", 400);
-	const targetId = asString(input.targetId, 200);
+	const targetIdInput = asString(input.targetId, 200);
+	const targetId = targetIdInput ? redactRuntimeText(targetIdInput) : null;
 	if (!targetId) return fail("targetId of 1 to 200 characters is required", 400);
-	const reason = input.reason === undefined ? "" : asString(input.reason, 1000);
-	if (reason === null) return fail("reason must be 1 to 1000 characters", 400);
+	const reasonInput = input.reason === undefined ? "" : asString(input.reason, 1000);
+	if (reasonInput === null) return fail("reason must be 1 to 1000 characters", 400);
+	const reason = redactRuntimeText(reasonInput);
 	let expiresAt: number | null = null;
 	if (input.expiresAt !== undefined && input.expiresAt !== null) {
 		if (typeof input.expiresAt !== "number" || !Number.isInteger(input.expiresAt)) return fail("expiresAt must be an integer Unix timestamp", 400);
@@ -477,8 +488,9 @@ export async function decideAiApproval(request: Request, env: Env, orgId: string
 	if (input instanceof Response) return input;
 	const decision = asString(input.decision, 20);
 	if (decision !== "approved" && decision !== "denied") return fail("decision must be approved or denied", 400);
-	const note = input.note === undefined ? "" : asString(input.note, 1000);
-	if (note === null) return fail("note must be 1 to 1000 characters", 400);
+	const noteInput = input.note === undefined ? "" : asString(input.note, 1000);
+	if (noteInput === null) return fail("note must be 1 to 1000 characters", 400);
+	const note = redactRuntimeText(noteInput);
 	const now = nowSeconds();
 	await env.DB.prepare(
 		"UPDATE ai_enforcement_approvals SET status = ?, decided_by = ?, decided_at = ?, decision_note = ?, updated_at = ? WHERE id = ? AND organization_id = ? AND status = 'pending'"
