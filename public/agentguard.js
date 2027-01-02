@@ -1625,19 +1625,20 @@ async function createAiAssetFromForm(event) {
 	const values = new FormData(form);
 	const ownerEmail = String(values.get("ownerEmail") || "").trim();
 	try {
-		await api("/api/orgs/" + encodeURIComponent(state.organizationId) + "/ai/assets", "POST", {
+		const payload = {
 			name: values.get("name"),
 			assetKind: values.get("assetKind"),
 			environment: values.get("environment"),
-			vendor: values.get("vendor") || "",
 			ownerEmail: ownerEmail || null,
 			discoverySource: "manual",
 			sanctioned: values.get("sanctioned") === "on",
 			dataClasses: aiCommaValues(values.get("dataClasses")),
 			capabilities: aiCommaValues(values.get("capabilities"))
-		});
+		};
+		const vendor = String(values.get("vendor") || "").trim();
+		if (vendor) payload.vendor = vendor;
+		await api("/api/orgs/" + encodeURIComponent(state.organizationId) + "/ai/assets", "POST", payload);
 		form.reset();
-		byId("ai-mcp-form").elements.authRequired.checked = true;
 		setNotice("ai-security-message", "AI asset registered and initial posture assessment completed.", "success");
 		await loadAiSecurity();
 	} catch (error) {
@@ -1672,14 +1673,16 @@ async function createAiPolicyFromForm(event) {
 	const form = event.currentTarget;
 	const values = new FormData(form);
 	try {
-		await api("/api/orgs/" + encodeURIComponent(state.organizationId) + "/ai/policies", "POST", {
+		const payload = {
 			name: values.get("name"),
 			policyType: values.get("policyType"),
 			enforcementMode: values.get("enforcementMode"),
 			severity: values.get("severity"),
-			description: values.get("description") || "",
 			enabled: true
-		});
+		};
+		const description = String(values.get("description") || "").trim();
+		if (description) payload.description = description;
+		await api("/api/orgs/" + encodeURIComponent(state.organizationId) + "/ai/policies", "POST", payload);
 		form.reset();
 		setNotice("ai-security-message", "AI policy created.", "success");
 		await loadAiSecurity();
