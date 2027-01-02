@@ -846,23 +846,35 @@ describe("migration 0014 session SSO provenance", () => {
 			seedRealisticData(db);
 			db.exec(MIGRATION_0014);
 			const now = 1_800_000_000;
+			const oidcIssuer = "https://idp.example.test";
+			const samlIssuer = "saml:o1:https://idp.example.test";
+			db.prepare(
+				"INSERT INTO sso_identities (id, user_id, organization_id, issuer, subject, email, created_at, last_login_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+			).run("si-oidc", "u1", "o1", oidcIssuer, "owner-subject", "owner@example.test", now, now);
+			db.prepare(
+				"INSERT INTO sso_identities (id, user_id, organization_id, issuer, subject, email, created_at, last_login_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+			).run("si-saml", "u2", "o1", samlIssuer, "analyst-subject", "analyst@example.test", now, now);
 			db.prepare(
 				"INSERT INTO session_auth_methods (session_id, organization_id, protocol, issuer, authenticated_at) VALUES (?, ?, ?, ?, ?)"
-			).run("s1", "o1", "oidc", "https://idp.example.test", now);
+			).run("s1", "o1", "oidc", oidcIssuer, now);
 			expect(db.prepare("SELECT session_id, organization_id, protocol, issuer FROM session_auth_methods WHERE session_id = ?").get("s1")).toEqual({
 				session_id: "s1",
 				organization_id: "o1",
 				protocol: "oidc",
-				issuer: "https://idp.example.test"
+				issuer: oidcIssuer
 			});
 			expect(() => db.prepare(
 				"INSERT INTO session_auth_methods (session_id, organization_id, protocol, issuer, authenticated_at) VALUES (?, ?, ?, ?, ?)"
-			).run("s2", "o1", "password", "https://idp.example.test", now)).toThrow();
+			).run("s2", "o1", "password", samlIssuer, now)).toThrow();
+			expect(() => db.prepare(
+				"INSERT INTO session_auth_methods (session_id, organization_id, protocol, issuer, authenticated_at) VALUES (?, ?, ?, ?, ?)"
+			).run("s2", "o2", "saml", samlIssuer, now)).toThrow(/session_auth_method_tenant_mismatch/);
+			expect(() => db.prepare("UPDATE session_auth_methods SET issuer = ? WHERE session_id = ?").run("https://evil.example.test", "s1")).toThrow(/append.only/);
 			db.prepare("DELETE FROM sessions WHERE id = ?").run("s1");
 			expect(db.prepare("SELECT COUNT(*) AS count FROM session_auth_methods WHERE session_id = ?").get("s1")).toEqual({ count: 0 });
 			db.prepare(
 				"INSERT INTO session_auth_methods (session_id, organization_id, protocol, issuer, authenticated_at) VALUES (?, ?, ?, ?, ?)"
-			).run("s2", "o1", "saml", "saml:o1:https://idp.example.test", now);
+			).run("s2", "o1", "saml", samlIssuer, now);
 			db.prepare("DELETE FROM organizations WHERE id = ?").run("o1");
 			expect(db.prepare("SELECT COUNT(*) AS count FROM session_auth_methods WHERE organization_id = ?").get("o1")).toEqual({ count: 0 });
 			expect(integrity(db)).toBe("ok");
