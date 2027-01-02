@@ -7,7 +7,7 @@
 	"name": "agentguard-ai-chat",
 	"main": "src/index.ts",
 	"compatibility_date": "2025-10-08",
-	"compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+	"compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public", "fetch_redirect_error"],
 	// Create a D1 database and add its real identifier here before local DB-backed
 	// development/deployment. See README.md; no placeholder Cloudflare ID is used.
 	// "d1_databases": [{
