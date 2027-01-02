@@ -14,7 +14,8 @@ const MIGRATION_0009 = readFileSync("migrations/0009_scim_group_role_mappings.sq
 const MIGRATION_0010 = readFileSync("migrations/0010_scim_manual_role_overrides.sql", "utf8");
 const MIGRATION_0011 = readFileSync("migrations/0011_ai_security.sql", "utf8");
 const MIGRATION_0012 = readFileSync("migrations/0012_tenant_integrity_and_siem_leases.sql", "utf8");
-const ALL_MIGRATIONS = [MIGRATION_0001, MIGRATION_0002, MIGRATION_0003, MIGRATION_0004, MIGRATION_0005, MIGRATION_0006, MIGRATION_0007, MIGRATION_0008, MIGRATION_0009, MIGRATION_0010, MIGRATION_0011, MIGRATION_0012];
+const MIGRATION_0013 = readFileSync("migrations/0013_combined_asset_entitlements.sql", "utf8");
+const ALL_MIGRATIONS = [MIGRATION_0001, MIGRATION_0002, MIGRATION_0003, MIGRATION_0004, MIGRATION_0005, MIGRATION_0006, MIGRATION_0007, MIGRATION_0008, MIGRATION_0009, MIGRATION_0010, MIGRATION_0011, MIGRATION_0012, MIGRATION_0013];
 
 function createDatabase(apply: string[] = [MIGRATION_0001]) {
 	const db = new DatabaseSync(":memory:");
@@ -735,6 +736,70 @@ describe("migration 0009 SCIM group role mappings", () => {
 	});
 });
 
+
+describe("migration 0013 combined enterprise asset entitlements", () => {
+	it("counts monitoring and discovered AI assets together without double-counting monitoring mirrors", () => {
+		const db = createDatabase(ALL_MIGRATIONS.slice(0, 12));
+		try {
+			seedRealisticData(db);
+			const now = 1_800_000_000;
+			const contract = db.prepare(
+				"INSERT INTO organization_contracts (organization_id, contract_reference, plan_code, status, seat_limit, asset_limit, assessment_monthly_limit, observation_monthly_limit, effective_from, created_by, created_at, updated_at) VALUES (?, ?, 'enterprise_standard', 'active', 10, ?, 10, 10, ?, ?, ?, ?)"
+			);
+			contract.run("o1", "ENT-O1", 2, now - 1000, "u1", now, now);
+			contract.run("o2", "ENT-O2", 1, now - 1000, "u3", now, now);
+
+			db.prepare(
+				"INSERT INTO ai_assets (id, organization_id, fingerprint, name, asset_kind, discovery_source, first_seen_at, last_seen_at, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, 'ai_agent', 'manual', ?, ?, ?, ?, ?)"
+			).run("ai-standalone-o1", "o1", "fingerprint-o1", "Standalone AI Agent", now, now, "u1", now, now);
+
+			db.prepare(
+				"INSERT INTO monitoring_assets (id, organization_id, name, asset_type, ingest_token_prefix, ingest_token_hash, created_by, created_at, updated_at) VALUES (?, ?, ?, 'ai_agent', ?, ?, ?, ?, ?)"
+			).run("monitor-o1", "o1", "Monitoring Asset", "pref-o1", "hash-o1", "u1", now, now);
+
+			// Legacy mirror row is linked by migration 0013 without changing its identity.
+			db.prepare(
+				"INSERT INTO ai_assets (id, organization_id, fingerprint, name, asset_kind, discovery_source, first_seen_at, last_seen_at, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, 'ai_agent', 'collector', ?, ?, NULL, ?, ?)"
+			).run("ai-mirror-o1", "o1", "monitoring-asset:monitor-o1", "Monitoring Mirror", now, now, now, now);
+
+			db.prepare(
+				"INSERT INTO ai_assets (id, organization_id, fingerprint, name, asset_kind, discovery_source, first_seen_at, last_seen_at, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, 'ai_agent', 'manual', ?, ?, ?, ?, ?)"
+			).run("ai-standalone-o2", "o2", "fingerprint-o2", "Second Org AI Agent", now, now, "u3", now, now);
+
+			db.exec(MIGRATION_0013);
+			expect(columnNames(db, "ai_assets")).toContain("monitoring_asset_id");
+			expect(db.prepare("SELECT monitoring_asset_id FROM ai_assets WHERE id = 'ai-mirror-o1'").get()).toMatchObject({ monitoring_asset_id: "monitor-o1" });
+			expect(triggerNames(db)).toEqual(expect.arrayContaining([
+				"monitoring_assets_asset_limit",
+				"ai_assets_contract_active",
+				"ai_assets_asset_limit",
+				"ai_assets_asset_limit_update",
+				"ai_assets_monitoring_asset_reference_insert"
+			]));
+
+			// o1 has two billable assets (one monitoring + one standalone AI); its mirror is free.
+			expect(() => db.prepare(
+				"INSERT INTO ai_assets (id, organization_id, fingerprint, name, asset_kind, first_seen_at, last_seen_at, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, 'ai_agent', ?, ?, ?, ?, ?)"
+			).run("ai-over-limit-o1", "o1", "fingerprint-o1-over", "Over Limit AI", now, now, "u1", now, now)).toThrow(/entitlement_limit_exceeded/);
+
+			expect(() => db.prepare(
+				"INSERT INTO monitoring_assets (id, organization_id, name, asset_type, ingest_token_prefix, ingest_token_hash, created_by, created_at, updated_at) VALUES (?, ?, ?, 'ai_agent', ?, ?, ?, ?, ?)"
+			).run("monitor-o1-over", "o1", "Over Limit Monitoring", "pref-o1-over", "hash-o1-over", "u1", now, now)).toThrow(/entitlement_limit_exceeded/);
+
+			// o2 already uses its only slot for AI inventory, so a monitoring asset is rejected too.
+			expect(() => db.prepare(
+				"INSERT INTO monitoring_assets (id, organization_id, name, asset_type, ingest_token_prefix, ingest_token_hash, created_by, created_at, updated_at) VALUES (?, ?, ?, 'ai_agent', ?, ?, ?, ?, ?)"
+			).run("monitor-o2-over", "o2", "Over Limit Monitoring", "pref-o2", "hash-o2", "u3", now, now)).toThrow(/entitlement_limit_exceeded/);
+
+			// Mirror relationships cannot cross organizations.
+			expect(() => db.prepare("UPDATE ai_assets SET monitoring_asset_id = 'monitor-o1' WHERE id = 'ai-standalone-o2'").run()).toThrow(/tenant_mismatch/);
+			expect(integrity(db)).toBe("ok");
+			expect(foreignKeyViolations(db)).toEqual([]);
+		} finally {
+			db.close();
+		}
+	});
+});
 
 describe("migration 0012 tenant integrity and SIEM leases", () => {
 	it("rejects cross-organization parent and member references without breaking valid tenants", () => {
