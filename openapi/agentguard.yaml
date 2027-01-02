@@ -15,6 +15,7 @@ security:
 paths:
   /api/health:
     get:
+      operationId: getHealth
       summary: Health check
       responses:
         "200":
@@ -23,6 +24,7 @@ paths:
           description: Database unavailable
   /api/register:
     post:
+      operationId: postRegister
       summary: Register an account
       requestBody:
         required: true
@@ -41,6 +43,7 @@ paths:
           description: Service unavailable
   /api/login:
     post:
+      operationId: postLogin
       summary: Log in
       requestBody:
         required: true
@@ -57,6 +60,7 @@ paths:
           description: Rate limited
   /api/login/mfa:
     post:
+      operationId: postLoginMfa
       summary: Complete MFA login
       requestBody:
         required: true
@@ -71,6 +75,7 @@ paths:
           description: Invalid MFA code
   /api/auth/sso/start:
     get:
+      operationId: getAuthSsoStart
       summary: Start OIDC SSO
       parameters:
         - in: query
@@ -85,6 +90,7 @@ paths:
           description: Invalid request
   /api/auth/sso/callback:
     get:
+      operationId: getAuthSsoCallback
       summary: OIDC SSO callback
       responses:
         "302":
@@ -93,6 +99,7 @@ paths:
           description: Invalid callback
   /api/auth/saml/start:
     get:
+      operationId: getAuthSamlStart
       summary: Start SAML SSO
       parameters:
         - in: query
@@ -105,6 +112,7 @@ paths:
           description: Redirect to identity provider
   /api/auth/saml/callback:
     post:
+      operationId: postAuthSamlCallback
       summary: SAML SSO callback
       responses:
         "302":
@@ -113,6 +121,7 @@ paths:
           description: Invalid callback
   /api/auth/saml/metadata/{orgId}:
     get:
+      operationId: getAuthSamlMetadataByOrgId
       summary: SAML metadata
       parameters:
         - in: path
@@ -127,12 +136,14 @@ paths:
           description: Not found
   /api/logout:
     post:
+      operationId: postLogout
       summary: Log out
       responses:
         "200":
           description: Logged out
   /api/forgot-password:
     post:
+      operationId: postForgotPassword
       summary: Request password reset
       requestBody:
         required: true
@@ -145,6 +156,7 @@ paths:
           description: Generic reset response
   /api/reset-password:
     post:
+      operationId: postResetPassword
       summary: Reset password
       requestBody:
         required: true
@@ -159,6 +171,7 @@ paths:
           description: Invalid token or password
   /api/invitations/accept:
     post:
+      operationId: postInvitationsAccept
       summary: Accept invitation
       requestBody:
         required: true
@@ -173,6 +186,7 @@ paths:
           description: Invalid invitation
   /api/session:
     get:
+      operationId: getSession
       summary: Current session
       responses:
         "200":
@@ -181,6 +195,7 @@ paths:
           description: Authentication required
   /api/monitoring/ingest:
     post:
+      operationId: postMonitoringIngest
       summary: Ingest monitoring observation
       security:
         - monitoringIngestBearer: []
@@ -199,6 +214,7 @@ paths:
           description: Rate limited
   /api/ai/discovery/ingest:
     post:
+      operationId: postAiDiscoveryIngest
       summary: Ingest AI assets discovered by a customer-managed read-only collector
       description: >
         The collector credential scopes the batch to its monitoring asset's organization.
@@ -227,6 +243,7 @@ paths:
           description: Rate limited
   /api/ai/ingest:
     post:
+      operationId: postAiIngest
       summary: Ingest AI runtime content inspection (redacted advisory record)
       security:
         - monitoringIngestBearer: []
@@ -251,6 +268,7 @@ paths:
           description: Rate limited
   /api/ai/traces:
     post:
+      operationId: postAiTraces
       summary: Ingest AI agent workflow trace
       security:
         - monitoringIngestBearer: []
@@ -275,6 +293,7 @@ paths:
           description: Rate limited
   /api/billing/stripe/webhook:
     post:
+      operationId: postBillingStripeWebhook
       summary: Stripe billing webhook
       responses:
         "200":
@@ -285,6 +304,7 @@ paths:
           description: Retry requested
   /api/account/mfa:
     get:
+      operationId: getAccountMfa
       summary: MFA status
       responses:
         "200":
@@ -293,6 +313,7 @@ paths:
           description: Authentication required
   /api/account/mfa/setup:
     post:
+      operationId: postAccountMfaSetup
       summary: Start MFA setup
       responses:
         "200":
@@ -303,6 +324,7 @@ paths:
           description: Step-up required
   /api/account/mfa/confirm:
     post:
+      operationId: postAccountMfaConfirm
       summary: Confirm MFA setup
       requestBody:
         required: true
@@ -317,6 +339,7 @@ paths:
           description: Invalid code
   /api/account/mfa/disable:
     post:
+      operationId: postAccountMfaDisable
       summary: Disable MFA
       requestBody:
         required: true
@@ -329,6 +352,7 @@ paths:
           description: MFA disabled
   /api/account/mfa/recovery-codes:
     post:
+      operationId: postAccountMfaRecoveryCodes
       summary: Regenerate recovery codes
       requestBody:
         required: true
@@ -341,6 +365,7 @@ paths:
           description: Recovery codes regenerated
   /api/account/step-up:
     post:
+      operationId: postAccountStepUp
       summary: Step-up authentication
       requestBody:
         required: true
@@ -355,11 +380,13 @@ paths:
           description: Invalid password
   /api/account/sessions:
     get:
+      operationId: getAccountSessions
       summary: List account sessions
       responses:
         "200":
           description: Session list
     delete:
+      operationId: deleteAccountSessions
       summary: Revoke other sessions
       responses:
         "200":
@@ -368,6 +395,7 @@ paths:
           description: Step-up required
   /api/account/sessions/{sessionId}:
     delete:
+      operationId: deleteAccountSessionsBySessionId
       summary: Revoke one session
       parameters:
         - in: path
@@ -380,6 +408,7 @@ paths:
           description: Session revoked
   /api/account/password:
     post:
+      operationId: postAccountPassword
       summary: Change password
       requestBody:
         required: true
@@ -394,12 +423,14 @@ paths:
           description: Invalid password
   /api/account/export:
     get:
+      operationId: getAccountExport
       summary: Export account data
       responses:
         "200":
           description: Account export
   /api/account:
     delete:
+      operationId: deleteAccount
       summary: Delete account
       requestBody:
         required: true
@@ -414,11 +445,13 @@ paths:
           description: Still owns an organization
   /api/orgs:
     get:
+      operationId: getOrgs
       summary: List organizations
       responses:
         "200":
           description: Organization list
     post:
+      operationId: postOrgs
       summary: Create organization
       requestBody:
         required: true
@@ -431,6 +464,7 @@ paths:
           description: Organization created
   /api/orgs/{orgId}:
     get:
+      operationId: getOrgsByOrgId
       summary: Get organization
       parameters:
         - in: path
@@ -444,6 +478,7 @@ paths:
         "404":
           description: Not found
     patch:
+      operationId: patchOrgsByOrgId
       summary: Update organization
       parameters:
         - in: path
@@ -461,6 +496,7 @@ paths:
         "200":
           description: Organization updated
     delete:
+      operationId: deleteOrgsByOrgId
       summary: Delete organization
       parameters:
         - in: path
@@ -479,6 +515,7 @@ paths:
           description: Organization deleted
   /api/orgs/{orgId}/switch:
     post:
+      operationId: postOrgsByOrgIdSwitch
       summary: Switch active organization
       parameters:
         - in: path
@@ -491,6 +528,7 @@ paths:
           description: Active organization switched
   /api/orgs/{orgId}/members:
     get:
+      operationId: getOrgsByOrgIdMembers
       summary: List members
       parameters:
         - in: path
@@ -503,6 +541,7 @@ paths:
           description: Member list
   /api/orgs/{orgId}/invitations:
     get:
+      operationId: getOrgsByOrgIdInvitations
       summary: List invitations
       parameters:
         - in: path
@@ -514,6 +553,7 @@ paths:
         "200":
           description: Invitation list
     post:
+      operationId: postOrgsByOrgIdInvitations
       summary: Create invitation
       parameters:
         - in: path
@@ -532,6 +572,7 @@ paths:
           description: Invitation created
   /api/orgs/{orgId}/invitations/{invitationId}:
     delete:
+      operationId: deleteOrgsByOrgIdInvitationsByInvitationId
       summary: Revoke invitation
       parameters:
         - in: path
@@ -555,6 +596,7 @@ paths:
           description: Invitation revoked
   /api/orgs/{orgId}/members/{userId}:
     patch:
+      operationId: patchOrgsByOrgIdMembersByUserId
       summary: Update member role
       parameters:
         - in: path
@@ -577,6 +619,7 @@ paths:
         "200":
           description: Member updated
     delete:
+      operationId: deleteOrgsByOrgIdMembersByUserId
       summary: Remove member
       parameters:
         - in: path
@@ -600,6 +643,7 @@ paths:
           description: Member removed
   /api/orgs/{orgId}/transfer-ownership:
     post:
+      operationId: postOrgsByOrgIdTransferOwnership
       summary: Transfer ownership
       parameters:
         - in: path
@@ -618,6 +662,7 @@ paths:
           description: Ownership transferred
   /api/orgs/{orgId}/assessments:
     get:
+      operationId: getOrgsByOrgIdAssessments
       summary: List assessments
       parameters:
         - in: path
@@ -629,6 +674,7 @@ paths:
         "200":
           description: Assessment list
     post:
+      operationId: postOrgsByOrgIdAssessments
       summary: Create assessment
       parameters:
         - in: path
@@ -647,6 +693,7 @@ paths:
           description: Assessment created
   /api/orgs/{orgId}/assessments/export:
     get:
+      operationId: getOrgsByOrgIdAssessmentsExport
       summary: Export assessments
       parameters:
         - in: path
@@ -659,6 +706,7 @@ paths:
           description: Assessment export
   /api/orgs/{orgId}/assessments/{assessmentId}:
     get:
+      operationId: getOrgsByOrgIdAssessmentsByAssessmentId
       summary: Get assessment
       parameters:
         - in: path
@@ -677,6 +725,7 @@ paths:
         "404":
           description: Not found
     delete:
+      operationId: deleteOrgsByOrgIdAssessmentsByAssessmentId
       summary: Delete assessment
       parameters:
         - in: path
@@ -700,6 +749,7 @@ paths:
           description: Assessment deleted
   /api/orgs/{orgId}/audit-logs:
     get:
+      operationId: getOrgsByOrgIdAuditLogs
       summary: List audit logs
       parameters:
         - in: path
@@ -712,6 +762,7 @@ paths:
           description: Audit log page
   /api/orgs/{orgId}/audit-logs/export:
     get:
+      operationId: getOrgsByOrgIdAuditLogsExport
       summary: Export audit logs
       parameters:
         - in: path
@@ -724,6 +775,7 @@ paths:
           description: Audit log export
   /api/orgs/{orgId}/audit-logs/archives:
     get:
+      operationId: getOrgsByOrgIdAuditLogsArchives
       summary: List audit archives
       parameters:
         - in: path
@@ -735,6 +787,7 @@ paths:
         "200":
           description: Archive list
     post:
+      operationId: postOrgsByOrgIdAuditLogsArchives
       summary: Create audit archive
       parameters:
         - in: path
@@ -757,6 +810,7 @@ paths:
           description: Window too large
   /api/orgs/{orgId}/audit-logs/archives/{archiveId}:
     get:
+      operationId: getOrgsByOrgIdAuditLogsArchivesByArchiveId
       summary: Get audit archive
       parameters:
         - in: path
@@ -776,6 +830,7 @@ paths:
           description: Digest mismatch
   /api/orgs/{orgId}/chat:
     post:
+      operationId: postOrgsByOrgIdChat
       summary: Send chat message
       parameters:
         - in: path
@@ -794,6 +849,7 @@ paths:
           description: Chat response
   /api/orgs/{orgId}/chat/conversations:
     get:
+      operationId: getOrgsByOrgIdChatConversations
       summary: List conversations
       parameters:
         - in: path
@@ -806,6 +862,7 @@ paths:
           description: Conversation list
   /api/orgs/{orgId}/chat/conversations/{conversationId}:
     get:
+      operationId: getOrgsByOrgIdChatConversationsByConversationId
       summary: Get conversation
       parameters:
         - in: path
@@ -822,6 +879,7 @@ paths:
         "200":
           description: Conversation details
     delete:
+      operationId: deleteOrgsByOrgIdChatConversationsByConversationId
       summary: Delete conversation
       parameters:
         - in: path
@@ -845,6 +903,7 @@ paths:
           description: Conversation deleted
   /api/orgs/{orgId}/chat/audit:
     get:
+      operationId: getOrgsByOrgIdChatAudit
       summary: List chat audit
       parameters:
         - in: path
@@ -856,6 +915,7 @@ paths:
         "200":
           description: Chat audit list
     post:
+      operationId: postOrgsByOrgIdChatAudit
       summary: Export chat audit
       parameters:
         - in: path
@@ -874,6 +934,7 @@ paths:
           description: Chat audit export
   /api/orgs/{orgId}/chat/audit-config:
     patch:
+      operationId: patchOrgsByOrgIdChatAuditConfig
       summary: Update chat audit config
       parameters:
         - in: path
@@ -892,6 +953,7 @@ paths:
           description: Config updated
   /api/orgs/{orgId}/api-keys:
     get:
+      operationId: getOrgsByOrgIdApiKeys
       summary: List API keys
       parameters:
         - in: path
@@ -903,6 +965,7 @@ paths:
         "200":
           description: API key list
     post:
+      operationId: postOrgsByOrgIdApiKeys
       summary: Create API key
       parameters:
         - in: path
@@ -921,6 +984,7 @@ paths:
           description: API key created
   /api/orgs/{orgId}/api-keys/{keyId}:
     delete:
+      operationId: deleteOrgsByOrgIdApiKeysByKeyId
       summary: Revoke API key
       parameters:
         - in: path
@@ -944,6 +1008,7 @@ paths:
           description: API key revoked
   /api/orgs/{orgId}/api-keys/{keyId}/rotate:
     post:
+      operationId: postOrgsByOrgIdApiKeysByKeyIdRotate
       summary: Rotate API key
       parameters:
         - in: path
@@ -967,6 +1032,7 @@ paths:
           description: API key rotated
   /api/orgs/{orgId}/scim-tokens:
     get:
+      operationId: getOrgsByOrgIdScimTokens
       summary: List SCIM tokens
       parameters:
         - in: path
@@ -978,6 +1044,7 @@ paths:
         "200":
           description: SCIM token list
     post:
+      operationId: postOrgsByOrgIdScimTokens
       summary: Create SCIM token
       parameters:
         - in: path
@@ -996,6 +1063,7 @@ paths:
           description: SCIM token created
   /api/orgs/{orgId}/scim-tokens/{tokenId}:
     delete:
+      operationId: deleteOrgsByOrgIdScimTokensByTokenId
       summary: Revoke SCIM token
       parameters:
         - in: path
@@ -1019,6 +1087,7 @@ paths:
           description: SCIM token revoked
   /api/orgs/{orgId}/scim-groups:
     get:
+      operationId: getOrgsByOrgIdScimGroups
       summary: List SCIM groups
       parameters:
         - in: path
@@ -1031,6 +1100,7 @@ paths:
           description: SCIM group list
   /api/orgs/{orgId}/scim-groups/{groupId}/role-mapping:
     put:
+      operationId: putOrgsByOrgIdScimGroupsByGroupIdRoleMapping
       summary: Set SCIM group role mapping
       parameters:
         - in: path
@@ -1053,6 +1123,7 @@ paths:
         "200":
           description: Mapping set
     delete:
+      operationId: deleteOrgsByOrgIdScimGroupsByGroupIdRoleMapping
       summary: Remove SCIM group role mapping
       parameters:
         - in: path
@@ -1076,6 +1147,7 @@ paths:
           description: Mapping removed
   /api/orgs/{orgId}/sso:
     get:
+      operationId: getOrgsByOrgIdSso
       summary: SSO status
       parameters:
         - in: path
@@ -1087,6 +1159,7 @@ paths:
         "200":
           description: SSO configuration
     put:
+      operationId: putOrgsByOrgIdSso
       summary: Configure SSO
       parameters:
         - in: path
@@ -1104,6 +1177,7 @@ paths:
         "200":
           description: SSO configured
     delete:
+      operationId: deleteOrgsByOrgIdSso
       summary: Disable SSO
       parameters:
         - in: path
@@ -1122,6 +1196,7 @@ paths:
           description: SSO disabled
   /api/orgs/{orgId}/saml:
     get:
+      operationId: getOrgsByOrgIdSaml
       summary: SAML status
       parameters:
         - in: path
@@ -1133,6 +1208,7 @@ paths:
         "200":
           description: SAML configuration
     put:
+      operationId: putOrgsByOrgIdSaml
       summary: Configure SAML
       parameters:
         - in: path
@@ -1150,6 +1226,7 @@ paths:
         "200":
           description: SAML configured
     delete:
+      operationId: deleteOrgsByOrgIdSaml
       summary: Disable SAML
       parameters:
         - in: path
@@ -1168,6 +1245,7 @@ paths:
           description: SAML disabled
   /api/orgs/{orgId}/contract:
     get:
+      operationId: getOrgsByOrgIdContract
       summary: Contract summary
       parameters:
         - in: path
@@ -1179,6 +1257,7 @@ paths:
         "200":
           description: Contract summary
     put:
+      operationId: putOrgsByOrgIdContract
       summary: Customer contract changes are disabled
       description: Organization members cannot grant, upgrade, suspend, or remove paid entitlements. Use the protected platform billing operations endpoint.
       parameters:
@@ -1191,6 +1270,7 @@ paths:
         "403":
           description: Contract changes are managed by AgentGuard billing operations
     delete:
+      operationId: deleteOrgsByOrgIdContract
       summary: Customer contract removal is disabled
       parameters:
         - in: path
@@ -1203,6 +1283,7 @@ paths:
           description: Contract changes are managed by AgentGuard billing operations
   /api/platform/orgs/{orgId}/contract:
     put:
+      operationId: putPlatformOrgsByOrgIdContract
       summary: Provision or update an externally invoiced enterprise contract
       description: Trusted platform operators only. Requires the platformAdminBearer credential and must never be exposed to a customer browser.
       security:
@@ -1227,6 +1308,7 @@ paths:
         "503":
           description: Platform billing administration is not configured
     delete:
+      operationId: deletePlatformOrgsByOrgIdContract
       summary: Remove an externally invoiced enterprise contract
       security:
         - platformAdminBearer: []
@@ -1251,6 +1333,7 @@ paths:
           description: Platform billing administration is not configured
   /api/orgs/{orgId}/usage:
     get:
+      operationId: getOrgsByOrgIdUsage
       summary: Usage status
       parameters:
         - in: path
@@ -1263,6 +1346,7 @@ paths:
           description: Usage status
   /api/orgs/{orgId}/siem:
     get:
+      operationId: getOrgsByOrgIdSiem
       summary: SIEM status
       parameters:
         - in: path
@@ -1274,6 +1358,7 @@ paths:
         "200":
           description: SIEM configuration
     put:
+      operationId: putOrgsByOrgIdSiem
       summary: Configure SIEM
       parameters:
         - in: path
@@ -1291,6 +1376,7 @@ paths:
         "200":
           description: SIEM configured
     delete:
+      operationId: deleteOrgsByOrgIdSiem
       summary: Remove SIEM
       parameters:
         - in: path
@@ -1309,6 +1395,7 @@ paths:
           description: SIEM removed
   /api/orgs/{orgId}/siem/test:
     post:
+      operationId: postOrgsByOrgIdSiemTest
       summary: Test SIEM delivery
       parameters:
         - in: path
@@ -1321,6 +1408,7 @@ paths:
           description: Test result
   /api/orgs/{orgId}/security/status:
     get:
+      operationId: getOrgsByOrgIdSecurityStatus
       summary: Security status
       parameters:
         - in: path
@@ -1333,6 +1421,7 @@ paths:
           description: Security status
   /api/orgs/{orgId}/security/outbox:
     get:
+      operationId: getOrgsByOrgIdSecurityOutbox
       summary: List security outbox
       parameters:
         - in: path
@@ -1345,6 +1434,7 @@ paths:
           description: Outbox list
   /api/orgs/{orgId}/security/outbox/process:
     post:
+      operationId: postOrgsByOrgIdSecurityOutboxProcess
       summary: Process security outbox
       parameters:
         - in: path
@@ -1357,6 +1447,7 @@ paths:
           description: Processing result
   /api/orgs/{orgId}/security/outbox/{eventId}/retry:
     post:
+      operationId: postOrgsByOrgIdSecurityOutboxByEventIdRetry
       summary: Retry outbox event
       parameters:
         - in: path
@@ -1374,6 +1465,7 @@ paths:
           description: Retry queued
   /api/orgs/{orgId}/security/outbox/{eventId}:
     delete:
+      operationId: deleteOrgsByOrgIdSecurityOutboxByEventId
       summary: Discard outbox event
       parameters:
         - in: path
@@ -1397,6 +1489,7 @@ paths:
           description: Event discarded
   /api/orgs/{orgId}/governance:
     get:
+      operationId: getOrgsByOrgIdGovernance
       summary: Governance summary
       parameters:
         - in: path
@@ -1409,6 +1502,7 @@ paths:
           description: Governance summary
   /api/orgs/{orgId}/governance/purge:
     post:
+      operationId: postOrgsByOrgIdGovernancePurge
       summary: Purge expired data
       parameters:
         - in: path
@@ -1427,6 +1521,7 @@ paths:
           description: Purge completed
   /api/orgs/{orgId}/data-export:
     get:
+      operationId: getOrgsByOrgIdDataExport
       summary: Export organization data
       parameters:
         - in: path
@@ -1439,6 +1534,7 @@ paths:
           description: Organization data export
   /api/orgs/{orgId}/monitoring/status:
     get:
+      operationId: getOrgsByOrgIdMonitoringStatus
       summary: Monitoring status
       parameters:
         - in: path
@@ -1451,6 +1547,7 @@ paths:
           description: Monitoring status
   /api/orgs/{orgId}/monitoring/config:
     patch:
+      operationId: patchOrgsByOrgIdMonitoringConfig
       summary: Update monitoring config
       parameters:
         - in: path
@@ -1469,6 +1566,7 @@ paths:
           description: Config updated
   /api/orgs/{orgId}/monitoring/assets:
     get:
+      operationId: getOrgsByOrgIdMonitoringAssets
       summary: List monitoring assets
       parameters:
         - in: path
@@ -1480,6 +1578,7 @@ paths:
         "200":
           description: Asset list
     post:
+      operationId: postOrgsByOrgIdMonitoringAssets
       summary: Create monitoring asset
       parameters:
         - in: path
@@ -1498,6 +1597,7 @@ paths:
           description: Asset created
   /api/orgs/{orgId}/monitoring/assets/{assetId}:
     get:
+      operationId: getOrgsByOrgIdMonitoringAssetsByAssetId
       summary: Get monitoring asset
       parameters:
         - in: path
@@ -1514,6 +1614,7 @@ paths:
         "200":
           description: Asset details
     patch:
+      operationId: patchOrgsByOrgIdMonitoringAssetsByAssetId
       summary: Update monitoring asset
       parameters:
         - in: path
@@ -1536,6 +1637,7 @@ paths:
         "200":
           description: Asset updated
     delete:
+      operationId: deleteOrgsByOrgIdMonitoringAssetsByAssetId
       summary: Delete monitoring asset
       parameters:
         - in: path
@@ -1559,6 +1661,7 @@ paths:
           description: Asset deleted
   /api/orgs/{orgId}/monitoring/assets/{assetId}/rotate-token:
     post:
+      operationId: postOrgsByOrgIdMonitoringAssetsByAssetIdRotateToken
       summary: Rotate monitoring asset token
       parameters:
         - in: path
@@ -1582,6 +1685,7 @@ paths:
           description: Token rotated
   /api/orgs/{orgId}/monitoring/observations:
     get:
+      operationId: getOrgsByOrgIdMonitoringObservations
       summary: List monitoring observations
       parameters:
         - in: path
@@ -1594,6 +1698,7 @@ paths:
           description: Observation list
   /api/orgs/{orgId}/monitoring/incidents:
     get:
+      operationId: getOrgsByOrgIdMonitoringIncidents
       summary: List monitoring incidents
       parameters:
         - in: path
@@ -1606,6 +1711,7 @@ paths:
           description: Incident list
   /api/orgs/{orgId}/monitoring/incidents/{incidentId}:
     get:
+      operationId: getOrgsByOrgIdMonitoringIncidentsByIncidentId
       summary: Get monitoring incident
       parameters:
         - in: path
@@ -1623,6 +1729,7 @@ paths:
           description: Incident details
   /api/orgs/{orgId}/monitoring/incidents/{incidentId}/acknowledge:
     post:
+      operationId: postOrgsByOrgIdMonitoringIncidentsByIncidentIdAcknowledge
       summary: Acknowledge monitoring incident
       parameters:
         - in: path
@@ -1646,6 +1753,7 @@ paths:
           description: Incident acknowledged
   /api/orgs/{orgId}/monitoring/incidents/{incidentId}/resolve:
     post:
+      operationId: postOrgsByOrgIdMonitoringIncidentsByIncidentIdResolve
       summary: Resolve monitoring incident
       parameters:
         - in: path
@@ -1669,6 +1777,7 @@ paths:
           description: Incident resolved
   /api/orgs/{orgId}/ai/status:
     get:
+      operationId: getOrgsByOrgIdAiStatus
       summary: AI security platform status overview
       parameters:
         - in: path
@@ -1681,6 +1790,7 @@ paths:
           description: AI security status
   /api/orgs/{orgId}/ai/assets:
     get:
+      operationId: getOrgsByOrgIdAiAssets
       summary: List discovered AI assets
       parameters:
         - in: path
@@ -1692,6 +1802,7 @@ paths:
         "200":
           description: AI asset list
     post:
+      operationId: postOrgsByOrgIdAiAssets
       summary: Register or discover an AI asset
       parameters:
         - in: path
@@ -1710,6 +1821,7 @@ paths:
           description: AI asset registered
   /api/orgs/{orgId}/ai/assets/{assetId}:
     get:
+      operationId: getOrgsByOrgIdAiAssetsByAssetId
       summary: Get an AI asset
       parameters:
         - in: path
@@ -1726,6 +1838,7 @@ paths:
         "200":
           description: AI asset details
     patch:
+      operationId: patchOrgsByOrgIdAiAssetsByAssetId
       summary: Update an AI asset
       parameters:
         - in: path
@@ -1748,6 +1861,7 @@ paths:
         "200":
           description: AI asset updated
     delete:
+      operationId: deleteOrgsByOrgIdAiAssetsByAssetId
       summary: Delete an AI asset
       parameters:
         - in: path
@@ -1771,6 +1885,7 @@ paths:
           description: AI asset deleted
   /api/orgs/{orgId}/ai/assets/{assetId}/assess:
     post:
+      operationId: postOrgsByOrgIdAiAssetsByAssetIdAssess
       summary: Run AI asset posture assessment and risk scoring
       parameters:
         - in: path
@@ -1794,6 +1909,7 @@ paths:
           description: Assessment completed
   /api/orgs/{orgId}/ai/findings:
     get:
+      operationId: getOrgsByOrgIdAiFindings
       summary: List AI security posture findings
       parameters:
         - in: path
@@ -1806,6 +1922,7 @@ paths:
           description: Finding list
   /api/orgs/{orgId}/ai/shadow:
     get:
+      operationId: getOrgsByOrgIdAiShadow
       summary: Shadow AI summary
       parameters:
         - in: path
@@ -1818,6 +1935,7 @@ paths:
           description: Shadow AI summary
   /api/orgs/{orgId}/ai/mcp:
     get:
+      operationId: getOrgsByOrgIdAiMcp
       summary: List MCP servers
       parameters:
         - in: path
@@ -1829,6 +1947,7 @@ paths:
         "200":
           description: MCP server list
     post:
+      operationId: postOrgsByOrgIdAiMcp
       summary: Register an MCP server
       parameters:
         - in: path
@@ -1847,6 +1966,7 @@ paths:
           description: MCP server registered
   /api/orgs/{orgId}/ai/mcp/{serverId}:
     get:
+      operationId: getOrgsByOrgIdAiMcpByServerId
       summary: Get an MCP server
       parameters:
         - in: path
@@ -1863,6 +1983,7 @@ paths:
         "200":
           description: MCP server details
     patch:
+      operationId: patchOrgsByOrgIdAiMcpByServerId
       summary: Update MCP server governance
       parameters:
         - in: path
@@ -1885,6 +2006,7 @@ paths:
         "200":
           description: MCP server updated
     delete:
+      operationId: deleteOrgsByOrgIdAiMcpByServerId
       summary: Delete an MCP server
       parameters:
         - in: path
@@ -1908,6 +2030,7 @@ paths:
           description: MCP server deleted
   /api/orgs/{orgId}/ai/traces:
     get:
+      operationId: getOrgsByOrgIdAiTraces
       summary: List AI agent workflow traces
       parameters:
         - in: path
@@ -1919,6 +2042,7 @@ paths:
         "200":
           description: Trace list
     post:
+      operationId: postOrgsByOrgIdAiTraces
       summary: Record an AI agent workflow trace
       parameters:
         - in: path
@@ -1937,6 +2061,7 @@ paths:
           description: Trace recorded
   /api/orgs/{orgId}/ai/traces/{traceId}:
     get:
+      operationId: getOrgsByOrgIdAiTracesByTraceId
       summary: Get an AI agent workflow trace with steps
       parameters:
         - in: path
@@ -1953,6 +2078,7 @@ paths:
         "200":
           description: Trace details
     delete:
+      operationId: deleteOrgsByOrgIdAiTracesByTraceId
       summary: Delete an AI agent workflow trace
       parameters:
         - in: path
@@ -1976,6 +2102,7 @@ paths:
           description: Trace deleted
   /api/orgs/{orgId}/ai/inspections:
     get:
+      operationId: getOrgsByOrgIdAiInspections
       summary: List AI runtime content inspections
       parameters:
         - in: path
@@ -1988,6 +2115,7 @@ paths:
           description: Inspection list
   /api/orgs/{orgId}/ai/inspections/{inspectionId}:
     get:
+      operationId: getOrgsByOrgIdAiInspectionsByInspectionId
       summary: Get an AI runtime content inspection
       parameters:
         - in: path
@@ -2005,6 +2133,7 @@ paths:
           description: Inspection details
   /api/orgs/{orgId}/ai/policies:
     get:
+      operationId: getOrgsByOrgIdAiPolicies
       summary: List AI security policies
       parameters:
         - in: path
@@ -2016,6 +2145,7 @@ paths:
         "200":
           description: Policy list
     post:
+      operationId: postOrgsByOrgIdAiPolicies
       summary: Create an AI security policy
       parameters:
         - in: path
@@ -2034,6 +2164,7 @@ paths:
           description: Policy created
   /api/orgs/{orgId}/ai/policies/{policyId}:
     get:
+      operationId: getOrgsByOrgIdAiPoliciesByPolicyId
       summary: Get an AI security policy
       parameters:
         - in: path
@@ -2050,6 +2181,7 @@ paths:
         "200":
           description: Policy details
     patch:
+      operationId: patchOrgsByOrgIdAiPoliciesByPolicyId
       summary: Update an AI security policy
       parameters:
         - in: path
@@ -2072,6 +2204,7 @@ paths:
         "200":
           description: Policy updated
     delete:
+      operationId: deleteOrgsByOrgIdAiPoliciesByPolicyId
       summary: Delete an AI security policy
       parameters:
         - in: path
@@ -2095,6 +2228,7 @@ paths:
           description: Policy deleted
   /api/orgs/{orgId}/ai/incidents:
     get:
+      operationId: getOrgsByOrgIdAiIncidents
       summary: List AI security incidents
       parameters:
         - in: path
@@ -2107,6 +2241,7 @@ paths:
           description: Incident list
   /api/orgs/{orgId}/ai/incidents/{incidentId}:
     get:
+      operationId: getOrgsByOrgIdAiIncidentsByIncidentId
       summary: Get an AI security incident
       parameters:
         - in: path
@@ -2124,6 +2259,7 @@ paths:
           description: Incident details
   /api/orgs/{orgId}/ai/incidents/{incidentId}/investigate:
     post:
+      operationId: postOrgsByOrgIdAiIncidentsByIncidentIdInvestigate
       summary: Update AI incident investigation state
       parameters:
         - in: path
@@ -2147,6 +2283,7 @@ paths:
           description: Incident investigation updated
   /api/orgs/{orgId}/ai/incidents/{incidentId}/forensics:
     get:
+      operationId: getOrgsByOrgIdAiIncidentsByIncidentIdForensics
       summary: Export AI incident forensic timeline and linked evidence
       parameters:
         - in: path
@@ -2164,6 +2301,7 @@ paths:
           description: Forensic evidence bundle
   /api/orgs/{orgId}/ai/gateway:
     get:
+      operationId: getOrgsByOrgIdAiGateway
       summary: Get AI security gateway configuration
       parameters:
         - in: path
@@ -2175,6 +2313,7 @@ paths:
         "200":
           description: Gateway configuration
     patch:
+      operationId: patchOrgsByOrgIdAiGateway
       summary: Update AI security gateway configuration (blocking requires explicit authorization)
       parameters:
         - in: path
@@ -2193,6 +2332,7 @@ paths:
           description: Gateway configuration updated
   /api/orgs/{orgId}/ai/approvals:
     get:
+      operationId: getOrgsByOrgIdAiApprovals
       summary: List AI enforcement approval requests
       parameters:
         - in: path
@@ -2204,6 +2344,7 @@ paths:
         "200":
           description: Approval list
     post:
+      operationId: postOrgsByOrgIdAiApprovals
       summary: Request an AI enforcement approval
       parameters:
         - in: path
@@ -2222,6 +2363,7 @@ paths:
           description: Approval requested
   /api/orgs/{orgId}/ai/approvals/{approvalId}/decide:
     post:
+      operationId: postOrgsByOrgIdAiApprovalsByApprovalIdDecide
       summary: Decide an AI enforcement approval (human approval)
       parameters:
         - in: path
@@ -2245,6 +2387,7 @@ paths:
           description: Approval decision recorded
   /scim/v2/{orgId}/ServiceProviderConfig:
     get:
+      operationId: getScimV2ByOrgIdServiceProviderConfig
       summary: SCIM service provider config
       parameters:
         - in: path
@@ -2259,6 +2402,7 @@ paths:
           description: SCIM config
   /scim/v2/{orgId}/Users:
     get:
+      operationId: getScimV2ByOrgIdUsers
       summary: List SCIM users
       parameters:
         - in: path
@@ -2284,6 +2428,7 @@ paths:
         "200":
           description: SCIM user list
     post:
+      operationId: postScimV2ByOrgIdUsers
       summary: Create SCIM user
       parameters:
         - in: path
@@ -2307,6 +2452,7 @@ paths:
           description: SCIM user created
   /scim/v2/{orgId}/Users/{userId}:
     get:
+      operationId: getScimV2ByOrgIdUsersByUserId
       summary: Get SCIM user
       parameters:
         - in: path
@@ -2327,6 +2473,7 @@ paths:
         "404":
           description: Not found
     put:
+      operationId: putScimV2ByOrgIdUsersByUserId
       summary: Replace SCIM user
       parameters:
         - in: path
@@ -2354,6 +2501,7 @@ paths:
         "200":
           description: SCIM user replaced
     patch:
+      operationId: patchScimV2ByOrgIdUsersByUserId
       summary: Patch SCIM user
       parameters:
         - in: path
@@ -2381,6 +2529,7 @@ paths:
         "200":
           description: SCIM user patched
     delete:
+      operationId: deleteScimV2ByOrgIdUsersByUserId
       summary: Delete SCIM user
       parameters:
         - in: path
@@ -2400,6 +2549,7 @@ paths:
           description: SCIM user deleted
   /scim/v2/{orgId}/Groups:
     get:
+      operationId: getScimV2ByOrgIdGroups
       summary: List SCIM groups
       parameters:
         - in: path
@@ -2413,6 +2563,7 @@ paths:
         "200":
           description: SCIM group list
     post:
+      operationId: postScimV2ByOrgIdGroups
       summary: Create SCIM group
       parameters:
         - in: path
@@ -2436,6 +2587,7 @@ paths:
           description: SCIM group created
   /scim/v2/{orgId}/Groups/{groupId}:
     get:
+      operationId: getScimV2ByOrgIdGroupsByGroupId
       summary: Get SCIM group
       parameters:
         - in: path
@@ -2454,6 +2606,7 @@ paths:
         "200":
           description: SCIM group
     put:
+      operationId: putScimV2ByOrgIdGroupsByGroupId
       summary: Replace SCIM group
       parameters:
         - in: path
@@ -2481,6 +2634,7 @@ paths:
         "200":
           description: SCIM group replaced
     patch:
+      operationId: patchScimV2ByOrgIdGroupsByGroupId
       summary: Patch SCIM group
       parameters:
         - in: path
@@ -2508,6 +2662,7 @@ paths:
         "200":
           description: SCIM group patched
     delete:
+      operationId: deleteScimV2ByOrgIdGroupsByGroupId
       summary: Delete SCIM group
       parameters:
         - in: path
@@ -2527,6 +2682,7 @@ paths:
           description: SCIM group deleted
   /scim/v2/{orgId}/Bulk:
     post:
+      operationId: postScimV2ByOrgIdBulk
       summary: SCIM bulk operation
       parameters:
         - in: path
