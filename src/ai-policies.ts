@@ -151,7 +151,7 @@ export async function updateAiPolicy(request: Request, env: Env, orgId: string, 
 	let rulesJson = existing.rules_json;
 	if (input.rules !== undefined) {
 		if (typeof input.rules !== "object" || input.rules === null || Array.isArray(input.rules)) return fail("rules must be a JSON object", 400);
-		rulesJson = JSON.stringify(input.rules);
+		rulesJson = JSON.stringify(redactSecrets(input.rules));
 		if (new TextEncoder().encode(rulesJson).byteLength > 8192) return fail("rules is too large", 413);
 	}
 	if (name !== existing.name) {
