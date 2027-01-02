@@ -18,7 +18,7 @@ async function setup() {
 }
 
 describe("organization-wide MFA enforcement", () => {
-  it("enforces MFA for password accounts, allows enrollment, and exempts SSO-linked accounts", async () => {
+  it("enforces MFA for password accounts and exempts only the current active SSO session", async () => {
     const { test, org, openOrg, analyst, ownerSession, analystSession } = await setup();
     try {
       const call = (session: { token: string; csrf: string }, path: string, body?: unknown, method?: string) =>
@@ -76,15 +76,31 @@ describe("organization-wide MFA enforcement", () => {
       // Other organizations without the requirement stay accessible.
       expect((await call(analystSession, `/api/orgs/${openOrg.id}`)).status).toBe(200);
 
-      // Accounts linked to an SSO identity delegate MFA to the identity provider.
+      // A linked SSO identity must not exempt a password-authenticated session.
       const now = Math.floor(Date.now() / 1000);
+      const ssoIssuer = `saml:${org.id}:https://idp.example.test`;
       test.db.execute(
         "INSERT INTO sso_identities (id, user_id, organization_id, issuer, subject, email, created_at, last_login_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        "mfa-sso-link", analyst.id, org.id, `saml:${org.id}:https://idp.example.test`, "mfa-analyst@example.test", "mfa-analyst@example.test", now, now
+        "mfa-sso-link", analyst.id, org.id, ssoIssuer, "mfa-analyst@example.test", "mfa-analyst@example.test", now, now
       );
-      expect((await call(analystSession, `/api/orgs/${org.id}/assessments`)).status).toBe(200);
-      test.db.execute("UPDATE sso_identities SET disabled_at = ? WHERE id = ?", now, "mfa-sso-link");
       expect((await call(analystSession, `/api/orgs/${org.id}/assessments`)).status).toBe(403);
+
+      // Only a session issued by the successful SSO callback for this organization delegates MFA.
+      const ssoSession = await seedSession(test.db, { userId: analyst.id, organizationId: org.id, token: "mfa-sso-session" });
+      test.db.execute(
+        "INSERT INTO session_auth_methods (session_id, organization_id, protocol, issuer, authenticated_at) VALUES (?, ?, ?, ?, ?)",
+        ssoSession.sessionId, org.id, "saml", ssoIssuer, now
+      );
+      expect((await call(ssoSession, `/api/orgs/${org.id}/assessments`)).status).toBe(200);
+      expect(await (await call(ssoSession, "/api/session")).json()).toMatchObject({ mfaEnabled: false, mfaEnrollmentRequired: false });
+
+      // SSO evidence is organization-scoped and cannot satisfy another organization's policy.
+      test.db.execute("UPDATE organizations SET require_mfa = 1 WHERE id = ?", openOrg.id);
+      expect((await call(ssoSession, `/api/orgs/${openOrg.id}/assessments`)).status).toBe(403);
+
+      // Disabling the linked SSO identity removes the exemption from that SSO session too.
+      test.db.execute("UPDATE sso_identities SET disabled_at = ? WHERE id = ?", now, "mfa-sso-link");
+      expect((await call(ssoSession, `/api/orgs/${org.id}/assessments`)).status).toBe(403);
 
       // Disabling the requirement restores access for password accounts.
       const disabled = await call(ownerSession, `/api/orgs/${org.id}`, { requireMfa: false }, "PATCH");
