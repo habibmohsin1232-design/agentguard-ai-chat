@@ -85,6 +85,7 @@ describe("security alert filtering and adapter configuration", () => {
 			const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
 			expect(url).toBe("https://alerts.example.test/hook");
 			expect(init.method).toBe("POST");
+			expect(init.redirect).toBe("error");
 			expect(init.headers).toEqual({
 				"Content-Type": "application/json",
 				Authorization: "Bearer webhook-secret-token"
