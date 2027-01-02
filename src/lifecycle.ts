@@ -1,6 +1,7 @@
 import type { Env } from "./types";
 import { nowSeconds } from "./http";
 import { recordAuditEvent } from "./audit";
+import { redactSecrets } from "./siem";
 
 const DEFAULT_CHAT_RETENTION_DAYS = 30;
 const DEFAULT_ASSESSMENT_RETENTION_DAYS = 365;
@@ -334,7 +335,7 @@ export async function exportOrganizationData(env: Env, orgId: string) {
 	const aiApprovals = await env.DB.prepare(
 		"SELECT id, action, target_type, target_id, reason, status, requested_by, requested_at, decided_by, decided_at, decision_note, expires_at, created_at, updated_at FROM ai_enforcement_approvals WHERE organization_id = ? ORDER BY requested_at DESC LIMIT 2000"
 	).bind(orgId).all();
-	return {
+	const data = {
 		product: "AgentGuard Global",
 		exportedAt: new Date().toISOString(),
 		organizationId: orgId,
@@ -368,4 +369,7 @@ export async function exportOrganizationData(env: Env, orgId: string) {
 		aiGateway,
 		aiEnforcementApprovals: aiApprovals.results
 	};
+	// Redact credential-like strings again at export time to protect legacy rows
+	// written before ingestion paths enforced the current secret-sanitization rules.
+	return redactSecrets(data) as typeof data;
 }
