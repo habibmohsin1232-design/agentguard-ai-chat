@@ -325,6 +325,77 @@
           <h3>Recent observation history</h3>
           <div id="monitoring-history" class="list"></div>
         </section>
+
+        <section id="ai-security-section" class="card full">
+          <h2>AI security operations</h2>
+          <p class="muted">Organization-scoped AI asset inventory, shadow AI posture, MCP governance, policy decisions, runtime inspections, workflow traces, and incidents. This dashboard reviews submitted evidence; it does not connect to or execute customer tools.</p>
+          <div class="row"><button id="ai-security-refresh" class="secondary fixed" type="button">Refresh AI security</button></div>
+          <p id="ai-security-message" class="notice" role="status"></p>
+          <div id="ai-security-summary" class="list"><p class="muted">Select an organization to load AI security status.</p></div>
+          <h3>AI asset inventory and shadow AI</h3>
+          <p class="muted">Register known agents and AI services. New manually registered assets are marked as shadow AI unless the company explicitly marks them as approved.</p>
+          <form id="ai-asset-form" class="stack">
+            <div class="row">
+              <label>Asset name<input name="name" maxlength="120" required></label>
+              <label>Asset kind<select name="assetKind"><option value="ai_agent">AI agent</option><option value="ai_assistant">AI assistant</option><option value="ai_application">AI application</option><option value="model_endpoint">Model endpoint</option><option value="mcp_server">MCP server</option><option value="tool">Tool</option><option value="copilot">Copilot</option><option value="code_repository">Code repository</option><option value="browser_extension">Browser extension</option><option value="cloud_ai_service">Cloud AI service</option><option value="other">Other</option></select></label>
+              <label>Environment<select name="environment"><option value="production">Production</option><option value="staging">Staging</option><option value="development">Development</option><option value="test">Test</option><option value="other">Other</option></select></label>
+            </div>
+            <div class="row">
+              <label>Vendor<input name="vendor" maxlength="120"></label>
+              <label>Owner email<input name="ownerEmail" type="email" maxlength="254"></label>
+            </div>
+            <div class="row">
+              <label>Data classes (comma separated)<input name="dataClasses" maxlength="1000" placeholder="customer_data, pii"></label>
+              <label>Capabilities (comma separated)<input name="capabilities" maxlength="1000" placeholder="read_only, tool_call"></label>
+            </div>
+            <label><input name="sanctioned" type="checkbox"> This asset has been approved by the organization</label>
+            <button type="submit">Register AI asset</button>
+          </form>
+          <div id="ai-asset-list" class="list"></div>
+          <div id="ai-asset-detail" class="list"></div>
+          <h3>Open AI security findings</h3>
+          <div id="ai-findings-list" class="list"></div>
+          <h3>MCP server governance</h3>
+          <p class="muted">New MCP servers start as pending approval. Register their declared tools and data classes; only explicitly approved tools should be allowed by your own MCP gateway.</p>
+          <form id="ai-mcp-form" class="stack">
+            <div class="row">
+              <label>Server name<input name="name" maxlength="120" required></label>
+              <label>Endpoint<input name="endpoint" maxlength="400" required placeholder="https://mcp.example.com"></label>
+              <label>Transport<select name="transport"><option value="streamable_http">Streamable HTTP</option><option value="sse">SSE</option><option value="stdio">STDIO</option><option value="other">Other</option></select></label>
+            </div>
+            <div class="row">
+              <label>Declared tools (comma separated)<input name="tools" maxlength="2000" placeholder="search_docs, read_ticket"></label>
+              <label>Data classes (comma separated)<input name="dataClasses" maxlength="1000" placeholder="internal_docs"></label>
+            </div>
+            <label><input name="authRequired" type="checkbox" checked> Authentication required</label>
+            <button type="submit">Register MCP server</button>
+          </form>
+          <div id="ai-mcp-list" class="list"></div>
+          <h3>AI security policies</h3>
+          <p class="muted">Policy modes are advisory by default. A policy marked “block” does not, by itself, block customer traffic.</p>
+          <form id="ai-policy-form" class="stack">
+            <div class="row">
+              <label>Policy name<input name="name" maxlength="120" required></label>
+              <label>Policy type<select name="policyType"><option value="prompt_injection">Prompt injection</option><option value="jailbreak">Jailbreak</option><option value="sensitive_data">Sensitive data</option><option value="tool_call">Tool calls</option><option value="mcp_access">MCP access</option><option value="intent">Intent</option><option value="access">Access</option><option value="rate">Rate</option><option value="custom">Custom</option></select></label>
+              <label>Mode<select name="enforcementMode"><option value="monitor">Monitor</option><option value="warn">Warn</option><option value="redact">Redact</option><option value="block">Block (advisory only)</option></select></label>
+              <label>Severity<select name="severity"><option value="medium">Medium</option><option value="low">Low</option><option value="high">High</option></select></label>
+            </div>
+            <label>Description<input name="description" maxlength="500"></label>
+            <button type="submit">Create AI policy</button>
+          </form>
+          <div id="ai-policy-list" class="list"></div>
+          <h3>AI security incidents and investigation</h3>
+          <div id="ai-incidents-list" class="list"></div>
+          <div id="ai-incident-detail" class="list"></div>
+          <h3>Runtime inspections (redacted)</h3>
+          <div id="ai-inspections-list" class="list"></div>
+          <h3>Agent workflow traces</h3>
+          <div id="ai-traces-list" class="list"></div>
+          <h3>Human approval queue</h3>
+          <div id="ai-approvals-list" class="list"></div>
+          <h3>AI gateway boundary</h3>
+          <div id="ai-gateway-status" class="list"></div>
+        </section>
         <section id="account-section" class="card full">
           <h2>Account and organization controls</h2>
           <p class="muted">Export your account data or perform sensitive actions with password confirmation.</p>
