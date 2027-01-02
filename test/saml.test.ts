@@ -274,6 +274,10 @@ describe("SAML 2.0 enterprise single sign-on", () => {
       expect(test.db.query<{ issuer: string; subject: string }>("SELECT issuer, subject FROM sso_identities WHERE user_id = ?", user.id)).toEqual([
         { issuer: `saml:${org.id}:${IDP_ENTITY}`, subject: "first.saml@example.test" }
       ]);
+      expect(test.db.query<{ protocol: string; issuer: string }>(
+        "SELECT sam.protocol, sam.issuer FROM session_auth_methods sam JOIN sessions s ON s.id = sam.session_id WHERE s.user_id = ? AND sam.organization_id = ?",
+        user.id, org.id
+      )).toEqual([{ protocol: "saml", issuer: `saml:${org.id}:${IDP_ENTITY}` }]);
       expect(test.db.query<{ role: string }>("SELECT role FROM organization_members WHERE organization_id = ? AND user_id = ?", org.id, user.id)[0].role).toBe("analyst");
       expect(test.db.query<{ count: number }>("SELECT COUNT(*) AS count FROM audit_logs WHERE organization_id = ? AND event_type = 'sso.login'", org.id)[0].count).toBe(1);
       expect(test.db.query<{ count: number }>("SELECT COUNT(*) AS count FROM saml_cache WHERE organization_id = ?", org.id)[0].count).toBeGreaterThan(0);
