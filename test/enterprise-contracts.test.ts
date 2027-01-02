@@ -84,6 +84,8 @@ describe("enterprise contracts, entitlements, and usage metering", () => {
 
       // Authorization and role boundaries.
       expect((await call(analystSession, org.id, "GET")).status).toBe(403);
+      expect((await call(ownerSession, org.id, "PUT", validContract)).status).toBe(403);
+      expect((await call(ownerSession, org.id, "DELETE", { confirm: true })).status).toBe(403);
       expect((await call(analystSession, org.id, "PUT", validContract)).status).toBe(403);
       expect((await call(adminSession, org.id, "PUT", validContract)).status).toBe(403);
       expect((await call(adminSession, org.id, "DELETE", { confirm: true })).status).toBe(403);
@@ -172,7 +174,7 @@ describe("enterprise contracts, entitlements, and usage metering", () => {
       const allowedId = (await allowedUser.json() as { id: string }).id;
       // Deactivate frees a seat; reactivating over the limit fails.
       expect((await scim(`${base}/Users/${allowedId}`, { Operations: [{ op: "replace", path: "active", value: false }] }, "PATCH")).status).toBe(200);
-      expect((await call(ownerSession, `/api/orgs/${org.id}/contract`, { ...validContract, seatLimit: 3, assetLimit: 1, assessmentMonthlyLimit: 1, observationMonthlyLimit: 1 }, "PUT")).status).toBe(200);
+      expect((await platformContractCall(test, org.id, "PUT", { ...validContract, seatLimit: 3, assetLimit: 1, assessmentMonthlyLimit: 1, observationMonthlyLimit: 1 })).status).toBe(200);
       expect((await scim(`${base}/Users/${allowedId}`, { Operations: [{ op: "replace", path: "active", value: true }] }, "PATCH")).status).toBe(403);
 
       // Asset limit: one asset allowed.
