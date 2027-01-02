@@ -2772,7 +2772,6 @@ async function stripeWebhook(request: Request, env: Env): Promise<Response> {
 		orgExists = Boolean(org);
 	}
 
-	const metadataPlan = typeof object?.metadata?.plan_code === "string" ? object.metadata.plan_code : null;
 	const priceId = typeof object?.items?.data?.[0]?.price?.id === "string"
 		? object.items.data[0].price.id
 		: typeof object?.lines?.data?.[0]?.price?.id === "string"
@@ -2790,33 +2789,39 @@ async function stripeWebhook(request: Request, env: Env): Promise<Response> {
 						: null
 		)
 		: null;
-	const planCode = planFromPrice || (metadataPlan && ["enterprise_pilot", "enterprise_standard", "enterprise_plus"].includes(metadataPlan) ? metadataPlan : null);
+	// Only operator-configured Stripe Price IDs may grant plan entitlements.
+	// Caller-controlled metadata is descriptive and is never authoritative.
+	const planCode = planFromPrice;
 	const validPlan = Boolean(planCode);
 	const contractReference = typeof object?.metadata?.contract_reference === "string"
 		? object.metadata.contract_reference.slice(0, 100)
 		: `stripe:${eventId}`;
 
 	const subscriptionStatus = typeof object?.status === "string" ? object.status : null;
-	const eventActivates = eventType === "checkout.session.completed"
+	const paymentStatus = typeof object?.payment_status === "string" ? object.payment_status : null;
+	const eventActivates = validPlan && (
+		(eventType === "checkout.session.completed" && (paymentStatus === "paid" || paymentStatus === "no_payment_required"))
 		|| eventType === "invoice.paid"
-		|| eventType === "customer.subscription.created"
-		|| (eventType === "customer.subscription.updated" && (subscriptionStatus === "active" || subscriptionStatus === "trialing"));
+		|| ((eventType === "customer.subscription.created" || eventType === "customer.subscription.updated") && (subscriptionStatus === "active" || subscriptionStatus === "trialing"))
+	);
+	// A single failed invoice attempt may be retried; it is not proof of cancellation.
 	const eventSuspends = eventType === "customer.subscription.deleted"
-		|| eventType === "invoice.payment_failed"
 		|| (eventType === "customer.subscription.updated" && (subscriptionStatus === "canceled" || subscriptionStatus === "unpaid" || subscriptionStatus === "past_due"));
 
 	if (organizationId && orgExists) {
 		const existing = await env.DB.prepare("SELECT organization_id FROM organization_contracts WHERE organization_id = ?").bind(organizationId).first<{ organization_id: string }>();
-		if (eventActivates) {
+		if (eventActivates && planCode) {
+			const defaults = planCode === "enterprise_pilot"
+				? { seatLimit: 25, assetLimit: 25, assessmentMonthlyLimit: 1000, observationMonthlyLimit: 50000 }
+				: planCode === "enterprise_plus"
+					? { seatLimit: 1000, assetLimit: 2500, assessmentMonthlyLimit: 100000, observationMonthlyLimit: 10000000 }
+					: { seatLimit: 100, assetLimit: 250, assessmentMonthlyLimit: 10000, observationMonthlyLimit: 1000000 };
+			const now = nowSeconds();
 			if (existing) {
-				await env.DB.prepare("UPDATE organization_contracts SET status = 'active', updated_at = ? WHERE organization_id = ?").bind(nowSeconds(), organizationId).run();
-			} else if (validPlan) {
-				const defaults = planCode === "enterprise_pilot"
-					? { seatLimit: 25, assetLimit: 25, assessmentMonthlyLimit: 1000, observationMonthlyLimit: 50000 }
-					: planCode === "enterprise_plus"
-						? { seatLimit: 1000, assetLimit: 2500, assessmentMonthlyLimit: 100000, observationMonthlyLimit: 10000000 }
-						: { seatLimit: 100, assetLimit: 250, assessmentMonthlyLimit: 10000, observationMonthlyLimit: 1000000 };
-				const now = nowSeconds();
+				await env.DB.prepare(
+					"UPDATE organization_contracts SET plan_code = ?, status = 'active', seat_limit = ?, asset_limit = ?, assessment_monthly_limit = ?, observation_monthly_limit = ?, updated_at = ? WHERE organization_id = ?"
+				).bind(planCode, defaults.seatLimit, defaults.assetLimit, defaults.assessmentMonthlyLimit, defaults.observationMonthlyLimit, now, organizationId).run();
+			} else {
 				await env.DB.prepare(
 					"INSERT INTO organization_contracts (organization_id, contract_reference, plan_code, status, seat_limit, asset_limit, assessment_monthly_limit, observation_monthly_limit, billing_contact_email, billing_notes, effective_from, effective_until, created_by, created_at, updated_at) " +
 					"VALUES (?, ?, ?, 'active', ?, ?, ?, ?, NULL, ?, ?, NULL, NULL, ?, ?)"
@@ -2834,7 +2839,8 @@ async function stripeWebhook(request: Request, env: Env): Promise<Response> {
 		await logEvent(env, organizationId, null, "billing.webhook_processed", { provider: "stripe", event_type: eventType, event_id: eventId, status: eventActivates ? "active" : eventSuspends ? "suspended" : "received" });
 	}
 
-	await env.DB.prepare("UPDATE billing_webhook_events SET processed_at = ?, status = 'processed' WHERE provider = 'stripe' AND event_id = ?").bind(nowSeconds(), eventId).run();
+	const finalized = await env.DB.prepare("UPDATE billing_webhook_events SET processed_at = ?, status = 'processed' WHERE id = ? AND status = 'processing' AND payload_hash = ?").bind(nowSeconds(), webhookEventId, payloadHash).run();
+	if ((finalized.meta.changes ?? 0) !== 1) throw new Error("Stripe webhook processing lease was lost before finalization");
 	if (organizationId) {
 		await logEvent(env, organizationId, null, "billing.webhook_received", { provider: "stripe", event_type: eventType, event_id: eventId });
 	}
