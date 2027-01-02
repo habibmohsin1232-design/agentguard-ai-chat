@@ -200,16 +200,24 @@ const MAX_STEPS = 500;
 const MAX_STEP_NAME = 200;
 const MAX_TARGET = 400;
 
+function redactTraceText(value: string): string {
+	const redacted = redactSecrets(value);
+	return typeof redacted === "string" ? redacted : "[REDACTED]";
+}
+
 function parseTraceInput(input: JsonRecord): ParsedTraceInput | Response {
-	const traceRef = asString(input.traceRef, 200);
+	const traceRefInput = asString(input.traceRef, 200);
+	const traceRef = traceRefInput ? redactTraceText(traceRefInput) : null;
 	if (!traceRef) return fail("traceRef of 1 to 200 characters is required", 400);
-	const intent = input.intent === undefined ? "" : asString(input.intent, 500);
+	const intentInput = input.intent === undefined ? "" : asString(input.intent, 500);
+	const intent = intentInput === null ? null : redactTraceText(intentInput);
 	if (intent === null) return fail("intent must be 1 to 500 characters", 400);
 	const status = input.status === undefined ? "completed" : asString(input.status, 20);
 	if (!status || !(AI_TRACE_STATUSES as readonly string[]).includes(status)) return fail("status is invalid", 400);
 	const actorType = input.actorType === undefined ? "agent" : asString(input.actorType, 20);
 	if (!actorType || !(AI_TRACE_ACTOR_TYPES as readonly string[]).includes(actorType)) return fail("actorType is invalid", 400);
-	const actorRef = input.actorRef === undefined ? null : asString(input.actorRef, 200);
+	const actorRefInput = input.actorRef === undefined ? null : asString(input.actorRef, 200);
+	const actorRef = actorRefInput === null ? null : redactTraceText(actorRefInput);
 	const now = nowSeconds();
 	const startedAt = input.startedAt === undefined ? now : input.startedAt;
 	if (typeof startedAt !== "number" || !Number.isInteger(startedAt)) return fail("startedAt must be an integer Unix timestamp", 400);
@@ -218,7 +226,8 @@ function parseTraceInput(input: JsonRecord): ParsedTraceInput | Response {
 		if (typeof input.endedAt !== "number" || !Number.isInteger(input.endedAt)) return fail("endedAt must be an integer Unix timestamp", 400);
 		endedAt = input.endedAt;
 	}
-	const summary = input.summary === undefined ? "" : asString(input.summary, 1000);
+	const summaryInput = input.summary === undefined ? "" : asString(input.summary, 1000);
+	const summary = summaryInput === null ? null : redactTraceText(summaryInput);
 	if (summary === null) return fail("summary must be 1 to 1000 characters", 400);
 	let metadataJson = "{}";
 	if (input.metadata !== undefined) {
@@ -234,9 +243,11 @@ function parseTraceInput(input: JsonRecord): ParsedTraceInput | Response {
 		if (!isRecord(entry)) return fail("each step must be a JSON object", 400);
 		const stepType = asString(entry.stepType, 20);
 		if (!stepType || !(AI_TRACE_STEP_TYPES as readonly string[]).includes(stepType)) return fail("stepType is invalid", 400);
-		const name = asString(entry.name, MAX_STEP_NAME);
+		const nameInput = asString(entry.name, MAX_STEP_NAME);
+		const name = nameInput ? redactTraceText(nameInput) : null;
 		if (!name) return fail("each step requires a name of 1 to 200 characters", 400);
-		const target = entry.target === undefined ? "" : asString(entry.target, MAX_TARGET);
+		const targetInput = entry.target === undefined ? "" : asString(entry.target, MAX_TARGET);
+		const target = targetInput === null ? null : redactTraceText(targetInput);
 		if (target === null) return fail("step target must be 1 to 400 characters", 400);
 		const direction = entry.direction === undefined ? "internal" : asString(entry.direction, 20);
 		if (!direction || !["inbound", "outbound", "internal"].includes(direction)) return fail("step direction is invalid", 400);
