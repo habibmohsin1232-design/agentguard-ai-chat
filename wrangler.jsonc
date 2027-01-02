@@ -28,6 +28,9 @@
 		"enabled": true
 	},
 	"previews": {
+		"vars": {
+			"APP_ORIGIN": "https://agentguard-platform-security-completion-agentguard-ai-chat.mrmasikhan65.workers.dev"
+		},
 		"ai": {
 			"binding": "AI"
 		},
