@@ -294,6 +294,10 @@ describe("SSO configuration and OIDC login flow", () => {
 			expect(newUser.display_name).toBe("SSO Person");
 			expect(test.db.query<{ role: string }>("SELECT role FROM organization_members WHERE organization_id = ? AND user_id = ?", org.id, newUser.id)[0].role).toBe("analyst");
 			expect(test.db.query("SELECT COUNT(*) AS count FROM sso_identities WHERE organization_id = ? AND user_id = ? AND issuer = ? AND subject = ?", org.id, newUser.id, provider, "subject-auto")[0].count).toBe(1);
+			expect(test.db.query<{ protocol: string; issuer: string }>(
+				"SELECT sam.protocol, sam.issuer FROM session_auth_methods sam JOIN sessions s ON s.id = sam.session_id WHERE s.user_id = ? AND sam.organization_id = ?",
+				newUser.id, org.id
+			)).toEqual([{ protocol: "oidc", issuer: provider }]);
 			expect(test.db.query("SELECT COUNT(*) AS count FROM audit_logs WHERE organization_id = ? AND event_type = 'sso.login'", org.id)[0].count).toBe(1);
 			expect(test.db.query("SELECT COUNT(*) AS count FROM audit_logs WHERE organization_id = ? AND event_type = 'member.sso_provisioned'", org.id)[0].count).toBe(1);
 			expect(tokenRequestCount).toBe(1);
