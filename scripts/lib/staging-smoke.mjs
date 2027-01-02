@@ -101,7 +101,7 @@ export async function runStagingSmoke({ baseUrl, fetchImpl = fetch, timeoutMs = 
 	}
 	return {
 		ready: checks.every(check => check.status === "pass"),
-		remoteVerified: true,
+		remoteVerified: checks.every(check => check.status === "pass"),
 		checks,
 		note: "Read-only unauthenticated GET checks only. This does not verify login, provider integrations, scheduled jobs, or customer workflows."
 	};
