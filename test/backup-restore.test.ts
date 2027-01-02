@@ -97,12 +97,12 @@ describe("local backup and restore automation", () => {
 		expect(result.manifest.hmac).toMatch(/^[0-9a-f]{64}$/);
 		expect(result.manifest.integrity).toBe("ok");
 		expect(result.manifest.foreignKeyViolations).toBe(0);
-		expect(result.manifest.schemaVersion).toBe(9);
+		expect(result.manifest.schemaVersion).toBe(10);
 		expect(result.manifest.sha256).toMatch(/^[0-9a-f]{64}$/);
 		expect(result.manifest.rowCounts.users).toBe(1);
 		expect(result.manifest.rowCounts.audit_logs).toBe(1);
 		expect(result.manifest.rowCounts.chat_messages).toBe(1);
-		expect(result.manifest.tables).toEqual(expect.arrayContaining(["api_keys", "user_mfa", "monitoring_assets", "monitoring_observations", "monitoring_incidents", "organization_contracts", "organization_usage_events", "organization_saml_configs", "saml_cache", "scim_groups", "scim_group_members", "scim_group_role_mappings", "billing_webhook_events", "ai_assets", "ai_inspections", "ai_incidents", "ai_gateway_config", "ai_enforcement_approvals"]));
+		expect(result.manifest.tables).toEqual(expect.arrayContaining(["api_keys", "user_mfa", "monitoring_assets", "monitoring_observations", "monitoring_incidents", "organization_contracts", "organization_usage_events", "organization_saml_configs", "saml_cache", "scim_groups", "scim_group_members", "scim_group_role_mappings", "billing_webhook_events", "ai_assets", "ai_inspections", "ai_incidents", "ai_gateway_config", "ai_enforcement_approvals", "session_auth_methods"]));
 		expect(statSync(result.backupPath).mode & 0o777).toBe(0o600);
 		expect(statSync(result.manifestPath).mode & 0o777).toBe(0o600);
 		const manifestFromDisk = JSON.parse(readFileSync(result.manifestPath, "utf8"));
@@ -119,7 +119,7 @@ describe("local backup and restore automation", () => {
 		expect(restored.restoredTo).toBe(targetPath);
 		expect(restored.integrity).toBe("ok");
 		expect(restored.hmacVerified).toBe(true);
-		expect(restored.schemaVersion).toBe(9);
+		expect(restored.schemaVersion).toBe(10);
 		expect(statSync(targetPath).mode & 0o777).toBe(0o600);
 		expect(restored.rowCounts).toEqual(result.manifest.rowCounts);
 		const db = new DatabaseSync(targetPath, { readOnly: true });
@@ -275,7 +275,7 @@ describe("local backup and restore automation", () => {
 			outputDirectory: join(directory, "backups"),
 			hmacKey: TEST_BACKUP_HMAC_KEY
 		});
-		const targetPath = join(directory, "restored-v9.sqlite");
+		const targetPath = join(directory, "restored-v10.sqlite");
 		const restored = restoreLocalDatabase({
 			backupPath: result.backupPath,
 			manifestPath: result.manifestPath,
@@ -287,6 +287,7 @@ describe("local backup and restore automation", () => {
 		expect(restored.tables).toContain("scim_group_role_mappings");
 		expect(restored.tables).toContain("ai_assets");
 		expect(restored.tables).toContain("ai_enforcement_approvals");
+		expect(restored.tables).toContain("session_auth_methods");
 	});
 
 	it("rejects backups with unknown tables", () => {
@@ -320,7 +321,7 @@ describe("local backup and restore automation", () => {
 		});
 		rewriteManifest(result, manifest => {
 			manifest.tables = (manifest.tables as string[]).filter(table => table !== "billing_webhook_events");
-			manifest.schemaVersion = 9;
+			manifest.schemaVersion = 10;
 		});
 		const targetPath = join(directory, "restore-missing.sqlite");
 		expect(() => restoreLocalDatabase({
