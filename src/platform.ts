@@ -2222,12 +2222,7 @@ async function organizationRoute(request: Request, env: Env, url: URL, parts: st
 		const auth = await requireRole(env, request, orgId, "org:manage");
 		if (auth instanceof Response) return auth;
 		if (request.method === "GET") return contractSummary(env, orgId);
-		if (auth.role !== "owner") return fail("Only the organization owner can manage enterprise contracts", 403);
-		const step = requireStepUp(auth.session);
-		if (step) return step;
-		if (request.method === "PUT") return configureContract(request, env, orgId, auth.session);
-		if (request.method === "DELETE") return removeContract(request, env, orgId, auth.session);
-		return fail("Method not allowed", 405);
+		return fail("Enterprise contracts and entitlements are administered by AgentGuard billing operations. Organization members cannot grant or remove paid plans.", 403);
 	}
 	if (endpoint === "usage" && parts.length === 4 && request.method === "GET") {
 		const auth = await requireRole(env, request, orgId, "org:manage");
@@ -2882,6 +2877,26 @@ async function stripeWebhook(request: Request, env: Env): Promise<Response> {
 	return json({ received: true });
 }
 
+async function platformAdminContractRoute(request: Request, env: Env, url: URL): Promise<Response | null> {
+	const match = /^\\/api\\/platform\\/orgs\\/([^/]+)\\/contract$/.exec(url.pathname);
+	if (!match) return null;
+	if (request.method !== "PUT" && request.method !== "DELETE") return fail("Method not allowed", 405);
+	const expected = env.PLATFORM_ADMIN_TOKEN?.trim() ?? "";
+	if (!expected || !expected.startsWith("agp_") || expected.length < 40 || expected.length > 256) {
+		return fail("Platform billing administration is not configured", 503);
+	}
+	const supplied = /^Bearer\\s+(agp_[A-Za-z0-9_-]{40,252})$/.exec(request.headers.get("authorization") ?? "")?.[1] ?? "";
+	if (!supplied || !constantTimeEqual(new TextEncoder().encode(supplied), new TextEncoder().encode(expected))) {
+		return fail("Platform administrator authorization is required", 403);
+	}
+	let orgId: string;
+	try { orgId = decodeURIComponent(match[1]); } catch { return fail("Organization not found", 404); }
+	if (!orgId || orgId.length > 100) return fail("Organization not found", 404);
+	const organization = await env.DB.prepare("SELECT id FROM organizations WHERE id = ?").bind(orgId).first<{ id: string }>();
+	if (!organization) return fail("Organization not found", 404);
+	if (request.method === "PUT") return configureContract(request, env, orgId, null);
+	return removeContract(request, env, orgId, null);
+}
 export async function handlePlatformRequest(request: Request, env: Env, context?: ExecutionContext): Promise<Response> {
 	const url = new URL(request.url);
 	if (url.pathname.startsWith("/scim/v2/")) {
@@ -2910,6 +2925,8 @@ export async function handlePlatformRequest(request: Request, env: Env, context?
 		// handlers are logged and converted to a sanitized 503 response.
 		return await (async () => {
 		const pathname = url.pathname;
+		const platformContractResponse = await platformAdminContractRoute(request, env, url);
+		if (platformContractResponse) return platformContractResponse;
 		if (pathname === "/api/health") {
 			if (request.method !== "GET") return fail("Method not allowed", 405);
 			return health(request, env);
