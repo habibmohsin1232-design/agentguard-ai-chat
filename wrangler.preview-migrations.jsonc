@@ -6,7 +6,6 @@
 			"binding": "PREVIEW_DB",
 			"database_name": "agentguard-preview-db",
 			"database_id": "eec094b8-5a51-414d-99a3-7c1a570efaf1",
-			"account_id": "55f27afbff8c39531ffaacbe90ea6991",
 			"migrations_dir": "migrations"
 		}
 	]
