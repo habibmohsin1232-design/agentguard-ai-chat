@@ -141,6 +141,7 @@ async function loadOrganizationSettings() {
 		const organization = await api(`/api/orgs/${encodeURIComponent(state.organizationId)}`);
 		byId("organization-settings-form").elements.name.value = organization.name;
 		byId("organization-settings-form").elements.assessmentRetentionDays.value = organization.assessment_retention_days;
+		byId("organization-settings-form").elements.aiSecurityRetentionDays.value = organization.ai_security_retention_days ?? 180;
 		byId("organization-settings-form").elements.chatRetentionDays.value = organization.chat_retention_days ?? "";
 		byId("organization-settings-form").elements.requireMfa.checked = Boolean(organization.require_mfa);
 		byId("chat-audit-enabled").checked = Boolean(organization.chat_audit_enabled);
@@ -2111,6 +2112,11 @@ async function bootstrap() {
 			setNotice("workspace-message", "Enter assessment retention days from 1 to 3650.", "error");
 			return;
 		}
+		const aiSecurityRetentionDays = Number(values.get("aiSecurityRetentionDays"));
+		if (!Number.isInteger(aiSecurityRetentionDays) || aiSecurityRetentionDays < 1 || aiSecurityRetentionDays > 3650) {
+			setNotice("workspace-message", "Enter AI security evidence retention days from 1 to 3650.", "error");
+			return;
+		}
 		const chatRetentionValue = values.get("chatRetentionDays");
 		const chatRetentionDays = chatRetentionValue === "" || chatRetentionValue === null ? null : Number(chatRetentionValue);
 		if (chatRetentionDays !== null && (!Number.isInteger(chatRetentionDays) || chatRetentionDays < 1 || chatRetentionDays > 365)) {
@@ -2120,7 +2126,7 @@ async function bootstrap() {
 		const requireMfa = Boolean(event.currentTarget.elements.requireMfa.checked);
 		try {
 			const name = values.get("name");
-			await api(`/api/orgs/${encodeURIComponent(state.organizationId)}`, "PATCH", { name, assessmentRetentionDays: retentionDays, chatRetentionDays, requireMfa });
+			await api(`/api/orgs/${encodeURIComponent(state.organizationId)}`, "PATCH", { name, assessmentRetentionDays: retentionDays, aiSecurityRetentionDays, chatRetentionDays, requireMfa });
 			setNotice("workspace-message", "Organization settings saved.", "success");
 			await loadOrganizations();
 		} catch (error) { setNotice("workspace-message", error.message, "error"); }
