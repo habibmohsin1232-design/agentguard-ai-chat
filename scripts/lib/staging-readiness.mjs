@@ -517,6 +517,8 @@ export function runStagingReadiness(options = {}) {
 		checkCookieSettings({ platformSource, indexSource }),
 		checkEmailConfiguration({ env }),
 		checkEnterpriseSecrets({ env }),
+		checkCloudflareAccess({ env, indexSource }),
+		checkScheduledTasks({ config, indexSource }),
 		checkMigrationFiles({ migrationsDirectory, config, localDbPath })
 	];
 	const blockers = checks.flatMap(check => check.blockers.map(code => ({ check: check.id, code })));
