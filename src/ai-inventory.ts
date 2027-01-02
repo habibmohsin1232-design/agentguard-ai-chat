@@ -890,10 +890,12 @@ export async function createAiMcpServer(request: Request, env: Env, orgId: strin
 	}
 	const authRequired = input.authRequired === undefined ? true : input.authRequired;
 	if (typeof authRequired !== "boolean") return fail("authRequired must be a boolean", 400);
-	const tools = readStringArrayField(input, "tools");
-	if (tools === null) return fail("tools must be an array of strings", 400);
-	const dataClasses = readStringArrayField(input, "dataClasses");
-	if (dataClasses === null) return fail("dataClasses must be an array of strings", 400);
+	const toolsInput = readStringArrayField(input, "tools");
+	if (toolsInput === null) return fail("tools must be an array of strings", 400);
+	const tools = redactAiStrings(toolsInput);
+	const dataClassesInput = readStringArrayField(input, "dataClasses");
+	if (dataClassesInput === null) return fail("dataClasses must be an array of strings", 400);
+	const dataClasses = redactAiStrings(dataClassesInput);
 
 	const duplicate = await env.DB.prepare("SELECT id FROM ai_mcp_servers WHERE organization_id = ? AND endpoint = ?").bind(orgId, endpoint).first<{ id: string }>();
 	if (duplicate) return fail("An MCP server with this endpoint already exists", 409);
@@ -920,9 +922,9 @@ export async function updateAiMcpServer(request: Request, env: Env, orgId: strin
 
 	let name = server.name;
 	if (input.name !== undefined) {
-		const next = asString(input.name, 120);
-		if (!next) return fail("name must be 1 to 120 characters", 400);
-		name = next;
+		const nextInput = asString(input.name, 120);
+		if (!nextInput) return fail("name must be 1 to 120 characters", 400);
+		name = redactAiText(nextInput);
 	}
 	let approvalStatus = server.approval_status;
 	if (input.approvalStatus !== undefined) {
@@ -940,17 +942,18 @@ export async function updateAiMcpServer(request: Request, env: Env, orgId: strin
 	}
 	let approvedToolsJson = server.approved_tools_json;
 	if (input.approvedTools !== undefined) {
-		const next = readStringArrayField(input, "approvedTools");
-		if (next === null) return fail("approvedTools must be an array of strings", 400);
+		const nextInput = readStringArrayField(input, "approvedTools");
+		if (nextInput === null) return fail("approvedTools must be an array of strings", 400);
+		const next = redactAiStrings(nextInput);
 		const declared = parseStringArray(server.tools_json);
 		if (declared.length && next.some(tool => !declared.includes(tool))) return fail("approvedTools must be a subset of the server tools", 400);
 		approvedToolsJson = stringifyArray(next);
 	}
 	let dataClassesJson = server.data_classes_json;
 	if (input.dataClasses !== undefined) {
-		const next = readStringArrayField(input, "dataClasses");
-		if (next === null) return fail("dataClasses must be an array of strings", 400);
-		dataClassesJson = stringifyArray(next);
+		const nextInput = readStringArrayField(input, "dataClasses");
+		if (nextInput === null) return fail("dataClasses must be an array of strings", 400);
+		dataClassesJson = stringifyArray(redactAiStrings(nextInput));
 	}
 	const now = nowSeconds();
 	const approvalChanged = approvalStatus !== server.approval_status;
