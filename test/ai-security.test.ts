@@ -302,7 +302,7 @@ describe("Collector-driven AI asset discovery", () => {
 
 describe("MCP server discovery and governance", () => {
 	it("requires https endpoints, denies by default, and tracks approval", async () => {
-		const { test, org, otherOrg, ownerSession, otherSession } = await setup();
+		const { test, org, otherOrg, ownerSession, analystSession, otherSession } = await setup();
 		try {
 			const insecure = await handlePlatformRequest(apiRequest(`/api/orgs/${org.id}/ai/mcp`, { session: ownerSession, body: { name: "Insecure", endpoint: "http://mcp.example.test", transport: "streamable_http" } }), test.env, test.ctx as never);
 			expect(insecure.status).toBe(400);
