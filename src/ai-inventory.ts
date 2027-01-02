@@ -954,15 +954,18 @@ export async function ensureAiAssetForMonitoringAsset(env: Env, asset: Monitorin
 	const fingerprint = `monitoring-asset:${asset.id}`.slice(0, 200);
 	const existing = await env.DB.prepare(`SELECT ${ASSET_COLUMNS} FROM ai_assets WHERE organization_id = ? AND fingerprint = ?`).bind(asset.organization_id, fingerprint).first<AiAssetRow>();
 	if (existing) {
-		await env.DB.prepare("UPDATE ai_assets SET name = ?, last_seen_at = ?, updated_at = ? WHERE id = ? AND organization_id = ?")
-			.bind(asset.name, now, now, existing.id, asset.organization_id).run();
+		if (existing.created_by !== null || existing.discovery_source !== "collector") {
+			throw new Error("Monitoring mirror fingerprint conflicts with an existing AI inventory asset");
+		}
+		await env.DB.prepare("UPDATE ai_assets SET name = ?, monitoring_asset_id = ?, last_seen_at = ?, updated_at = ? WHERE id = ? AND organization_id = ?")
+			.bind(asset.name, asset.id, now, now, existing.id, asset.organization_id).run();
 		return { ...existing, last_seen_at: now, updated_at: now };
 	}
 	const id = crypto.randomUUID();
 	await env.DB.prepare(
-		"INSERT INTO ai_assets (id, organization_id, fingerprint, name, asset_kind, vendor, environment, discovery_source, sanctioned, is_shadow, risk_score, risk_severity, data_classes_json, capabilities_json, metadata_json, state, first_seen_at, last_seen_at, created_by, created_at, updated_at) " +
-		"VALUES (?, ?, ?, ?, ?, '', ?, 'collector', 1, 0, 0, 'none', '[]', '[]', '{}', 'active', ?, ?, NULL, ?, ?)"
-	).bind(id, asset.organization_id, fingerprint, asset.name, assetKindForMonitoringType(asset.asset_type), asset.environment, now, now, now, now).run();
+		"INSERT INTO ai_assets (id, organization_id, fingerprint, name, asset_kind, vendor, environment, discovery_source, sanctioned, is_shadow, risk_score, risk_severity, data_classes_json, capabilities_json, metadata_json, state, first_seen_at, last_seen_at, created_by, created_at, updated_at, monitoring_asset_id) " +
+		"VALUES (?, ?, ?, ?, ?, '', ?, 'collector', 1, 0, 0, 'none', '[]', '[]', '{}', 'active', ?, ?, NULL, ?, ?, ?)"
+	).bind(id, asset.organization_id, fingerprint, asset.name, assetKindForMonitoringType(asset.asset_type), asset.environment, now, now, now, now, asset.id).run();
 	const row = await env.DB.prepare(`SELECT ${ASSET_COLUMNS} FROM ai_assets WHERE id = ? AND organization_id = ?`).bind(id, asset.organization_id).first<AiAssetRow>();
 	if (!row) throw new Error("AI asset registration failed");
 	return row;
