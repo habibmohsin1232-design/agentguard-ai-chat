@@ -69,6 +69,26 @@ describe("assessment retention and management", () => {
 		}
 	});
 
+	it("validates and stores AI security evidence retention settings", async () => {
+		const { test, org, ownerSession } = await setup();
+		try {
+			for (const days of [0, 3651, "30", 1.5]) {
+				const invalid = await handlePlatformRequest(apiRequest(`/api/orgs/${org.id}`, {
+					method: "PATCH", session: ownerSession, body: { aiSecurityRetentionDays: days }
+				}), test.env, test.ctx as never);
+				expect(invalid.status).toBe(400);
+			}
+			const updated = await handlePlatformRequest(apiRequest(`/api/orgs/${org.id}`, {
+				method: "PATCH", session: ownerSession, body: { aiSecurityRetentionDays: 30 }
+			}), test.env, test.ctx as never);
+			expect(updated.status).toBe(200);
+			expect((await updated.json() as Record<string, unknown>).ai_security_retention_days).toBe(30);
+			expect(test.db.query<{ ai_security_retention_days: number }>("SELECT ai_security_retention_days FROM organizations WHERE id = ?", org.id)[0].ai_security_retention_days).toBe(30);
+		} finally {
+			test.cleanup();
+		}
+	});
+
 	it("purges assessments older than the organization retention window on access", async () => {
 		const { test, owner, org, analystSession, viewerSession } = await setup();
 		try {
