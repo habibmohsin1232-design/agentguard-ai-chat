@@ -16,7 +16,7 @@ AgentGuard Global is a Cloudflare Workers platform for read-only AI-agent securi
 - SCIM 2.0 Groups (`/scim/v2/:organizationId/Groups`) with organization-scoped membership, deprovisioning lifecycle handling, and bulk operations. Owners and admins can map SCIM groups to `admin`, `analyst`, or `viewer` with `PUT|DELETE /api/orgs/:organizationId/scim-groups/:groupId/role-mapping` and list mappings with `GET /api/orgs/:organizationId/scim-groups`. SCIM mappings never grant or change the owner role. Group membership changes apply the highest mapped role, or the SCIM provisioning base role when no mapped group applies. Authorized owner manual role changes are protected from later SCIM synchronization until explicitly cleared.
 - Enterprise contracts with enterprise-only plans, external invoicing, seat/asset/assessment/observation limits, effective dates, status controls, and immutable usage metering enforced by database triggers.
 - Durable security-event outbox with scheduled processing, exponential-backoff retries, dead-letter state, manual retry, and discard. Security events recorded directly during registration, organization creation, ownership transfer, organization deletion, and account deletion also create matching outbox rows.
-- SIEM webhook integration with HTTPS-only SSRF protections, encrypted signing secret, HMAC request signatures, secret redaction, and test delivery.
+- SIEM webhook integration with HTTPS-only SSRF protections, encrypted signing secret, HMAC request signatures, secret redaction, signed test delivery, stable delivery IDs, and receiver-side idempotency headers.
 - Optional Cloudflare AI Gateway with automatic Workers AI fallback.
 - Scheduled maintenance every 15 minutes: expired sessions, password resets, invitations, MFA challenges, OIDC states, rate-limit records, old outbox rows, and expired chat history for all organizations including inactive and removed users. Chat history is also removed when a member is removed.
 - Enterprise data governance: organization data export, manual expired-data purge, retention settings, member management, and governance status.
@@ -51,6 +51,7 @@ Production D1 backup, point-in-time restore, live OIDC provider setup, live SIEM
 - `migrations/0009_scim_group_role_mappings.sql`: SCIM identity base roles and organization-scoped SCIM group-to-role mappings.
 - `migrations/0010_scim_manual_role_overrides.sql`: manual role override protection for SCIM synchronization.
 - `migrations/0011_ai_security.sql`: organization-scoped AI asset discovery and inventory, shadow AI and MCP discovery/governance, AI posture findings, workflow/transaction traces, runtime content inspections, enterprise AI policies, AI security incidents with an investigation timeline, the advisory AI security gateway boundary, human-approved enforcement approvals, and AI security retention.
+- `migrations/0012_tenant_integrity_and_siem_leases.sql`: database-level cross-tenant reference guards and fenced SIEM outbox leases to prevent stale workers from finalizing deliveries.
 
 Do not edit an already-applied migration. Do not apply migrations to a live database without explicit approval.
 

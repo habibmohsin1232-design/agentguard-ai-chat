@@ -78,7 +78,7 @@ The script is static and offline. `ready: true` means all offline checks pass; `
 ## Deployment checklist
 
 1. Create the intended D1 database and set its real ID in `wrangler.jsonc`.
-2. Apply migrations in a controlled environment first, including `0004_enterprise.sql`, `0005_monitoring.sql`, `0006_enterprise_identity_contracts.sql`, `0007_admin_chat_audit_billing.sql`, `0008_organization_mfa_enforcement.sql`, `0009_scim_group_role_mappings.sql`, `0010_scim_manual_role_overrides.sql`, and `0011_ai_security.sql`.
+2. Apply migrations in a controlled environment first, including `0004_enterprise.sql`, `0005_monitoring.sql`, `0006_enterprise_identity_contracts.sql`, `0007_admin_chat_audit_billing.sql`, `0008_organization_mfa_enforcement.sql`, `0009_scim_group_role_mappings.sql`, `0010_scim_manual_role_overrides.sql`, `0011_ai_security.sql`, and `0012_tenant_integrity_and_siem_leases.sql.
 3. Set `APP_ORIGIN` (and matching `PUBLIC_APP_URL` if used), `EMAIL_FROM`, `EMAIL_API_KEY`.
 4. Generate and set `CREDENTIAL_ENCRYPTION_KEY` and `AUDIT_ARCHIVE_HMAC_KEY`.
 5. Configure Workers AI and optionally `AI_GATEWAY_URL` / `AI_GATEWAY_TOKEN`.
@@ -89,7 +89,7 @@ The script is static and offline. `ready: true` means all offline checks pass; `
 
 ## Known limitations
 
-- Production D1 backup is provided as a scheduled GitHub Actions workflow that exports D1 and records SHA-256 checksums and a manifest; restore remains an operator-controlled procedure and never overwrites production automatically.
+- Production D1 backup is provided as a scheduled GitHub Actions workflow. It requires explicit `D1_DATABASE_NAME`, `D1_DATABASE_ID`, and `D1_BACKUP_R2_BUCKET` variables, verifies the remote database identity before exporting, and uploads a SQL export plus checksum and manifest to the configured R2 bucket. Configure R2 lifecycle/retention and access controls; restore remains an operator-controlled procedure and never overwrites production automatically.
 - OIDC provider interoperability depends on the provider's discovery document, JWKS, and verified email claims.
 - SCIM bulk operations are implemented for User and Group resources with operation limits, partial failures, and bulkId handling. SCIM cannot remove or deactivate an owner. SCIM group-to-role mappings can grant admin, analyst, or viewer only and never change an owner. Password change is implemented.
 - Organization-controlled chat auditing is implemented and disabled by default; access requires an administrator role and a recorded reason.

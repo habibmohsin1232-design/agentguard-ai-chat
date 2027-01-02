@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   migrate:
-    if: github.ref == 'refs/heads/agentguard-platform-completion-v1' && inputs.confirm_preview_d1_migration == true
+    if: (github.ref == 'refs/heads/agentguard-platform-completion-v1' || github.ref == 'refs/heads/agentguard-platform-security-completion') && inputs.confirm_preview_d1_migration == true
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
