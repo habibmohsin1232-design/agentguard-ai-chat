@@ -57,41 +57,48 @@ export async function runScheduledMaintenance(env: Env, now = nowSeconds()): Pro
 		env.DB.prepare("DELETE FROM security_event_outbox WHERE status = 'dead_letter' AND created_at <= ?").bind(deadLetterCutoff)
 	]);
 	const changes = cleanup.map(result => result.meta.changes ?? 0);
-	const organizations = await env.DB.prepare(
-		"SELECT id, chat_retention_days, assessment_retention_days, monitoring_retention_days FROM organizations"
-	).bind().all<{ id: string; chat_retention_days: number | null; assessment_retention_days: number | null; monitoring_retention_days: number | null }>();
+	// Process organizations in stable keyset pages so a large tenant fleet does
+	// not require loading every organization row into Worker memory at once.
+	let lastOrganizationId = "";
 	let chatRemoved = 0;
 	let assessmentsRemoved = 0;
 	let monitoringObservationsRemoved = 0;
 	let monitoringIncidentsRemoved = 0;
-	for (const organization of organizations.results) {
-		const retention = organizationRetention(env, organization);
-		const chatCutoff = now - retention.chatDays * 86400;
-		const assessmentCutoff = now - retention.assessmentDays * 86400;
-		const monitoringCutoff = now - retention.monitoringDays * 86400;
-		const results = await env.DB.batch([
-			env.DB.prepare(
-				"DELETE FROM chat_conversations WHERE organization_id = ? AND (expires_at <= ? OR updated_at <= ? OR user_id NOT IN (SELECT user_id FROM organization_members WHERE organization_id = ?))"
-			).bind(organization.id, now, chatCutoff, organization.id),
-			env.DB.prepare("DELETE FROM assessments WHERE organization_id = ? AND created_at <= ?").bind(organization.id, assessmentCutoff),
-			env.DB.prepare("DELETE FROM monitoring_observations WHERE organization_id = ? AND received_at <= ?").bind(organization.id, monitoringCutoff),
-			env.DB.prepare("DELETE FROM monitoring_incidents WHERE organization_id = ? AND status = 'resolved' AND resolved_at IS NOT NULL AND resolved_at <= ?").bind(organization.id, monitoringCutoff)
-		]);
-		const removedChat = results[0]?.meta.changes ?? 0;
-		const removedAssessments = results[1]?.meta.changes ?? 0;
-		const removedObservations = results[2]?.meta.changes ?? 0;
-		const removedIncidents = results[3]?.meta.changes ?? 0;
-		chatRemoved += removedChat;
-		assessmentsRemoved += removedAssessments;
-		monitoringObservationsRemoved += removedObservations;
-		monitoringIncidentsRemoved += removedIncidents;
-		if (removedChat > 0 || removedAssessments > 0 || removedObservations > 0 || removedIncidents > 0) {
-			await recordAuditEvent(env, organization.id, null, "data.scheduled_retention_purged", {
-				chat_conversations_removed: removedChat,
-				assessments_removed: removedAssessments,
-				monitoring_observations_removed: removedObservations,
-				monitoring_incidents_removed: removedIncidents
-			}, { createdAt: now, queueOutbox: false });
+	while (true) {
+		const page = await env.DB.prepare(
+			"SELECT id, chat_retention_days, assessment_retention_days, monitoring_retention_days FROM organizations WHERE id > ? ORDER BY id LIMIT 100"
+		).bind(lastOrganizationId).all<{ id: string; chat_retention_days: number | null; assessment_retention_days: number | null; monitoring_retention_days: number | null }>();
+		if (page.results.length === 0) break;
+		for (const organization of page.results) {
+			lastOrganizationId = organization.id;
+			const retention = organizationRetention(env, organization);
+			const chatCutoff = now - retention.chatDays * 86400;
+			const assessmentCutoff = now - retention.assessmentDays * 86400;
+			const monitoringCutoff = now - retention.monitoringDays * 86400;
+			const results = await env.DB.batch([
+				env.DB.prepare(
+					"DELETE FROM chat_conversations WHERE organization_id = ? AND (expires_at <= ? OR updated_at <= ? OR user_id NOT IN (SELECT user_id FROM organization_members WHERE organization_id = ?))"
+				).bind(organization.id, now, chatCutoff, organization.id),
+				env.DB.prepare("DELETE FROM assessments WHERE organization_id = ? AND created_at <= ?").bind(organization.id, assessmentCutoff),
+				env.DB.prepare("DELETE FROM monitoring_observations WHERE organization_id = ? AND received_at <= ?").bind(organization.id, monitoringCutoff),
+				env.DB.prepare("DELETE FROM monitoring_incidents WHERE organization_id = ? AND status = 'resolved' AND resolved_at IS NOT NULL AND resolved_at <= ?").bind(organization.id, monitoringCutoff)
+			]);
+			const removedChat = results[0]?.meta.changes ?? 0;
+			const removedAssessments = results[1]?.meta.changes ?? 0;
+			const removedObservations = results[2]?.meta.changes ?? 0;
+			const removedIncidents = results[3]?.meta.changes ?? 0;
+			chatRemoved += removedChat;
+			assessmentsRemoved += removedAssessments;
+			monitoringObservationsRemoved += removedObservations;
+			monitoringIncidentsRemoved += removedIncidents;
+			if (removedChat > 0 || removedAssessments > 0 || removedObservations > 0 || removedIncidents > 0) {
+				await recordAuditEvent(env, organization.id, null, "data.scheduled_retention_purged", {
+					chat_conversations_removed: removedChat,
+					assessments_removed: removedAssessments,
+					monitoring_observations_removed: removedObservations,
+					monitoring_incidents_removed: removedIncidents
+				}, { createdAt: now, queueOutbox: false });
+			}
 		}
 	}
 	return {
