@@ -20,6 +20,7 @@ const SAFE_CONFIG = {
 
 async function setup() {
   const test = createTestEnv();
+  test.env.PLATFORM_ADMIN_TOKEN = `agp_${"a".repeat(64)}`;
   const owner = await seedUser(test.db, { email: "contract-owner@example.test" });
   const admin = await seedUser(test.db, { email: "contract-admin@example.test" });
   const analyst = await seedUser(test.db, { email: "contract-analyst@example.test" });
@@ -39,6 +40,15 @@ async function setup() {
     test.db.execute("UPDATE sessions SET step_up_at = ? WHERE id = ?", now, id);
   }
   return { test, org, otherOrg, ownerSession, adminSession, analystSession, otherSession };
+}
+
+async function platformContractCall(test: ReturnType<typeof createTestEnv>, orgId: string, method: "PUT" | "DELETE", body: unknown, token = test.env.PLATFORM_ADMIN_TOKEN) {
+  return handlePlatformRequest(apiRequest(`/api/platform/orgs/${encodeURIComponent(orgId)}/contract`, {
+    method,
+    body,
+    origin: false,
+    headers: token ? { Authorization: `Bearer ${token}` } : {}
+  }), test.env, test.ctx as never);
 }
 
 const validContract = {
@@ -81,21 +91,24 @@ describe("enterprise contracts, entitlements, and usage metering", () => {
       expect((await call(otherSession, org.id, "PUT", validContract)).status).toBe(404);
       expect((await call(otherSession, otherOrg.id, "DELETE", { confirm: true })).status).toBe(404);
 
+      expect((await platformContractCall(test, org.id, "PUT", validContract, "")).status).toBe(403);
+      expect((await platformContractCall(test, org.id, "PUT", validContract, `agp_${"b".repeat(64)}`)).status).toBe(403);
+
       // Validation.
       for (const planCode of ["free", "pro", "business", "consumer_plus", ""]) {
-        expect((await call(ownerSession, org.id, "PUT", { ...validContract, planCode })).status).toBe(400);
+        expect((await platformContractCall(test, org.id, "PUT", { ...validContract, planCode })).status).toBe(400);
       }
-      expect((await call(ownerSession, org.id, "PUT", { ...validContract, seatLimit: 0 })).status).toBe(400);
-      expect((await call(ownerSession, org.id, "PUT", { ...validContract, assetLimit: 1_000_001 })).status).toBe(400);
-      expect((await call(ownerSession, org.id, "PUT", { ...validContract, assessmentMonthlyLimit: 1.5 })).status).toBe(400);
-      expect((await call(ownerSession, org.id, "PUT", { ...validContract, observationMonthlyLimit: 1_000_000_001 })).status).toBe(400);
-      expect((await call(ownerSession, org.id, "PUT", { ...validContract, billingContactEmail: "not-an-email" })).status).toBe(400);
-      expect((await call(ownerSession, org.id, "PUT", { ...validContract, status: "cancelled" })).status).toBe(400);
-      expect((await call(ownerSession, org.id, "PUT", { ...validContract, contractReference: "" })).status).toBe(400);
-      expect((await call(ownerSession, org.id, "PUT", { ...validContract, effectiveFrom: 100, effectiveUntil: 90 })).status).toBe(400);
+      expect((await platformContractCall(test, org.id, "PUT", { ...validContract, seatLimit: 0 })).status).toBe(400);
+      expect((await platformContractCall(test, org.id, "PUT", { ...validContract, assetLimit: 1_000_001 })).status).toBe(400);
+      expect((await platformContractCall(test, org.id, "PUT", { ...validContract, assessmentMonthlyLimit: 1.5 })).status).toBe(400);
+      expect((await platformContractCall(test, org.id, "PUT", { ...validContract, observationMonthlyLimit: 1_000_000_001 })).status).toBe(400);
+      expect((await platformContractCall(test, org.id, "PUT", { ...validContract, billingContactEmail: "not-an-email" })).status).toBe(400);
+      expect((await platformContractCall(test, org.id, "PUT", { ...validContract, status: "cancelled" })).status).toBe(400);
+      expect((await platformContractCall(test, org.id, "PUT", { ...validContract, contractReference: "" })).status).toBe(400);
+      expect((await platformContractCall(test, org.id, "PUT", { ...validContract, effectiveFrom: 100, effectiveUntil: 90 })).status).toBe(400);
       expect((await call(ownerSession, org.id, "DELETE", {})).status).toBe(400);
 
-      const saved = await call(ownerSession, org.id, "PUT", validContract);
+      const saved = await platformContractCall(test, org.id, "PUT", validContract);
       expect(saved.status).toBe(200);
       const savedBody = await saved.json() as { configured: boolean; contract: Record<string, unknown>; usage: { status: string; metrics: Record<string, { used: number; limit: number; remaining: number; overLimit: boolean }> }; payment: { processorConnected: boolean } };
       expect(savedBody.configured).toBe(true);
@@ -115,7 +128,7 @@ describe("enterprise contracts, entitlements, and usage metering", () => {
 
       // Updates audit as updated and preserve created_at.
       const createdRow = test.db.query<{ created_at: number }>("SELECT created_at FROM organization_contracts WHERE organization_id = ?", org.id)[0];
-      const updated = await call(ownerSession, org.id, "PUT", { ...validContract, seatLimit: 10, billingNotes: "Updated notes" });
+      const updated = await platformContractCall(test, org.id, "PUT", { ...validContract, seatLimit: 10, billingNotes: "Updated notes" });
       expect(updated.status).toBe(200);
       expect(test.db.query<{ seat_limit: number; created_at: number }>("SELECT seat_limit, created_at FROM organization_contracts WHERE organization_id = ?", org.id)[0]).toEqual({ seat_limit: 10, created_at: createdRow.created_at });
       expect(test.db.query<{ count: number }>("SELECT COUNT(*) AS count FROM audit_logs WHERE organization_id = ? AND event_type = 'contract.updated'", org.id)[0].count).toBe(1);
@@ -142,7 +155,7 @@ describe("enterprise contracts, entitlements, and usage metering", () => {
     const call = (session: { token: string; csrf: string }, path: string, body?: unknown, method?: string) =>
       handlePlatformRequest(apiRequest(path, { session, method, body }), test.env, test.ctx as never);
     try {
-      const config = await call(ownerSession, `/api/orgs/${org.id}/contract`, { ...validContract, seatLimit: 3, assetLimit: 1, assessmentMonthlyLimit: 1, observationMonthlyLimit: 1 }, "PUT");
+      const config = await platformContractCall(test, org.id, "PUT", { ...validContract, seatLimit: 3, assetLimit: 1, assessmentMonthlyLimit: 1, observationMonthlyLimit: 1 });
       expect(config.status).toBe(200);
 
       // Seat limit: three members already exist, so SCIM provisioning and reactivation fail.
@@ -153,7 +166,7 @@ describe("enterprise contracts, entitlements, and usage metering", () => {
       const blockedUser = await scim(`${base}/Users`, { userName: "seat.blocked@example.test" }, "POST");
       expect(blockedUser.status).toBe(403);
       expect(test.db.query<{ count: number }>("SELECT COUNT(*) AS count FROM users WHERE email = ?", "seat.blocked@example.test")[0].count).toBe(0);
-      expect((await call(ownerSession, `/api/orgs/${org.id}/contract`, { ...validContract, seatLimit: 4, assetLimit: 1, assessmentMonthlyLimit: 1, observationMonthlyLimit: 1 }, "PUT")).status).toBe(200);
+      expect((await platformContractCall(test, org.id, "PUT", { ...validContract, seatLimit: 4, assetLimit: 1, assessmentMonthlyLimit: 1, observationMonthlyLimit: 1 })).status).toBe(200);
       const allowedUser = await scim(`${base}/Users`, { userName: "seat.allowed@example.test" }, "POST");
       expect(allowedUser.status).toBe(201);
       const allowedId = (await allowedUser.json() as { id: string }).id;
@@ -181,7 +194,7 @@ describe("enterprise contracts, entitlements, and usage metering", () => {
       expect(test.db.query<{ count: number }>("SELECT COUNT(*) AS count FROM ai_assets WHERE organization_id = ?", org.id)[0].count).toBe(0);
 
       // Raise the shared limit to two: one monitoring asset plus one AI inventory asset.
-      expect((await call(ownerSession, `/api/orgs/${org.id}/contract`, { ...validContract, assetLimit: 2 }, "PUT")).status).toBe(200);
+      expect((await platformContractCall(test, org.id, "PUT", { ...validContract, assetLimit: 2 })).status).toBe(200);
       const aiAsset = await call(ownerSession, `/api/orgs/${org.id}/ai/assets`, {
         name: "Standalone AI Inventory Agent",
         assetKind: "ai_agent",
@@ -204,7 +217,7 @@ describe("enterprise contracts, entitlements, and usage metering", () => {
 
       // AI runtime telemetry creates a linked inventory mirror for the monitoring asset.
       // Allow one AI inspection and one monitoring observation in this contract test.
-      expect((await call(ownerSession, `/api/orgs/${org.id}/contract`, { ...validContract, seatLimit: 3, assetLimit: 2, observationMonthlyLimit: 2 }, "PUT")).status).toBe(200);
+      expect((await platformContractCall(test, org.id, "PUT", { ...validContract, seatLimit: 3, assetLimit: 2, observationMonthlyLimit: 2 })).status).toBe(200);
       const aiInspection = await handlePlatformRequest(apiRequest("/api/ai/ingest", {
         body: { direction: "prompt", content: "Summarize the approved weekly status report.", source: "gateway" },
         headers: { Authorization: `Bearer ${asset.ingestToken}`, "Idempotency-Key": "contract-ai-inspection-0001" },
@@ -258,17 +271,17 @@ describe("enterprise contracts, entitlements, and usage metering", () => {
       expect(summary.metrics.monitoringObservations).toMatchObject({ used: 2, limit: 2, remaining: 0, overLimit: true });
 
       // Suspended and expired contracts block all metered operations and new seats/assets.
-      expect((await call(ownerSession, `/api/orgs/${org.id}/contract`, { ...validContract, status: "suspended", seatLimit: 10 }, "PUT")).status).toBe(200);
+      expect((await platformContractCall(test, org.id, "PUT", { ...validContract, status: "suspended", seatLimit: 10 })).status).toBe(200);
       expect(await (await call(ownerSession, `/api/orgs/${org.id}/contract`)).json()).toMatchObject({ contract: { status: "suspended" }, usage: { status: "suspended" } });
       expect((await call(adminSession, `/api/orgs/${org.id}/assessments`, configBody, "POST")).status).toBe(403);
       expect((await call(ownerSession, `/api/orgs/${org.id}/monitoring/assets`, assetBody, "POST")).status).toBe(403);
       expect((await ingest("contract-obs-0003", "203.0.113.24")).status).toBe(403);
       expect((await scim(`${base}/Users`, { userName: "suspended.scim@example.test" }, "POST")).status).toBe(403);
-      expect((await call(ownerSession, `/api/orgs/${org.id}/contract`, { ...validContract, status: "active", seatLimit: 10, effectiveFrom: 2_000_000_000 }, "PUT")).status).toBe(200);
+      expect((await platformContractCall(test, org.id, "PUT", { ...validContract, status: "active", seatLimit: 10, effectiveFrom: 2_000_000_000 })).status).toBe(200);
       expect((await call(adminSession, `/api/orgs/${org.id}/assessments`, configBody, "POST")).status).toBe(403);
 
       // Removing the contract restores unlimited compatibility mode and logs the change.
-      expect((await call(ownerSession, `/api/orgs/${org.id}/contract`, { confirm: true }, "DELETE")).status).toBe(200);
+      expect((await platformContractCall(test, org.id, "DELETE", { confirm: true })).status).toBe(200);
       expect(await (await call(ownerSession, `/api/orgs/${org.id}/contract`)).json()).toMatchObject({ configured: false, usage: { status: "unmanaged" } });
       expect((await call(adminSession, `/api/orgs/${org.id}/assessments`, configBody, "POST")).status).toBe(201);
       expect(test.db.query<{ count: number }>("SELECT COUNT(*) AS count FROM audit_logs WHERE organization_id = ? AND event_type = 'contract.removed'", org.id)[0].count).toBe(1);
