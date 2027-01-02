@@ -16,11 +16,12 @@ export function deploymentChatRetentionDays(env: Pick<Env, "CHAT_RETENTION_DAYS"
 	return boundedDays(env.CHAT_RETENTION_DAYS, DEFAULT_CHAT_RETENTION_DAYS, 365);
 }
 
-function organizationRetention(env: Env, row: { chat_retention_days?: number | null; assessment_retention_days?: number | null; monitoring_retention_days?: number | null }) {
+function organizationRetention(env: Env, row: { chat_retention_days?: number | null; assessment_retention_days?: number | null; monitoring_retention_days?: number | null; ai_security_retention_days?: number | null }) {
 	const chatDays = boundedDays(row.chat_retention_days, deploymentChatRetentionDays(env), 365);
 	const assessmentDays = boundedDays(row.assessment_retention_days, DEFAULT_ASSESSMENT_RETENTION_DAYS, 3650);
 	const monitoringDays = boundedDays(row.monitoring_retention_days, DEFAULT_MONITORING_RETENTION_DAYS, 3650);
-	return { chatDays, assessmentDays, monitoringDays };
+	const aiSecurityDays = boundedDays(row.ai_security_retention_days, 180, 3650);
+	return { chatDays, assessmentDays, monitoringDays, aiSecurityDays };
 }
 
 export interface MaintenanceResult {
@@ -163,8 +164,8 @@ export async function purgeOrganizationData(env: Env, orgId: string, actorId: st
 
 export async function organizationGovernanceSummary(env: Env, orgId: string) {
 	const organization = await env.DB.prepare(
-		"SELECT id, name, created_at, assessment_retention_days, chat_retention_days, monitoring_retention_days, require_mfa FROM organizations WHERE id = ?"
-	).bind(orgId).first<{ id: string; name: string; created_at: number; assessment_retention_days: number; chat_retention_days: number | null; monitoring_retention_days: number; require_mfa: number }>();
+		"SELECT id, name, created_at, assessment_retention_days, chat_retention_days, monitoring_retention_days, ai_security_retention_days, require_mfa FROM organizations WHERE id = ?"
+	).bind(orgId).first<{ id: string; name: string; created_at: number; assessment_retention_days: number; chat_retention_days: number | null; monitoring_retention_days: number; ai_security_retention_days: number; require_mfa: number }>();
 	if (!organization) return null;
 	const counts = await env.DB.batch([
 		env.DB.prepare("SELECT COUNT(*) AS count FROM organization_members WHERE organization_id = ?").bind(orgId),
@@ -180,7 +181,14 @@ export async function organizationGovernanceSummary(env: Env, orgId: string) {
 		env.DB.prepare("SELECT COUNT(*) AS count FROM monitoring_assets WHERE organization_id = ?").bind(orgId),
 		env.DB.prepare("SELECT COUNT(*) AS count FROM monitoring_incidents WHERE organization_id = ? AND status IN ('open', 'acknowledged')").bind(orgId),
 		env.DB.prepare("SELECT COUNT(*) AS count FROM monitoring_observations WHERE organization_id = ?").bind(orgId),
-		env.DB.prepare("SELECT COUNT(*) AS count FROM scim_groups WHERE organization_id = ?").bind(orgId)
+		env.DB.prepare("SELECT COUNT(*) AS count FROM scim_groups WHERE organization_id = ?").bind(orgId),
+		env.DB.prepare("SELECT COUNT(*) AS count FROM ai_assets WHERE organization_id = ?").bind(orgId),
+		env.DB.prepare("SELECT COUNT(*) AS count FROM ai_security_findings WHERE organization_id = ?").bind(orgId),
+		env.DB.prepare("SELECT COUNT(*) AS count FROM ai_mcp_servers WHERE organization_id = ?").bind(orgId),
+		env.DB.prepare("SELECT COUNT(*) AS count FROM ai_traces WHERE organization_id = ?").bind(orgId),
+		env.DB.prepare("SELECT COUNT(*) AS count FROM ai_inspections WHERE organization_id = ?").bind(orgId),
+		env.DB.prepare("SELECT COUNT(*) AS count FROM ai_incidents WHERE organization_id = ?").bind(orgId),
+		env.DB.prepare("SELECT COUNT(*) AS count FROM ai_enforcement_approvals WHERE organization_id = ? AND status = 'pending'").bind(orgId)
 	]);
 	const value = (index: number): number => Number((counts[index]?.results?.[0] as { count?: number } | undefined)?.count ?? 0);
 	const sso = await env.DB.prepare("SELECT enabled FROM organization_sso_configs WHERE organization_id = ?").bind(orgId).first<{ enabled: number }>();
@@ -190,7 +198,8 @@ export async function organizationGovernanceSummary(env: Env, orgId: string) {
 			...organization,
 			require_mfa: organization.require_mfa === 1,
 			effective_chat_retention_days: organizationRetention(env, organization).chatDays,
-			effective_monitoring_retention_days: organizationRetention(env, organization).monitoringDays
+			effective_monitoring_retention_days: organizationRetention(env, organization).monitoringDays,
+			effective_ai_security_retention_days: organizationRetention(env, organization).aiSecurityDays
 		},
 		counts: {
 			members: value(0),
@@ -206,7 +215,14 @@ export async function organizationGovernanceSummary(env: Env, orgId: string) {
 			monitoringAssets: value(10),
 			activeMonitoringIncidents: value(11),
 			monitoringObservations: value(12),
-			scimGroups: value(13)
+			scimGroups: value(13),
+			aiAssets: value(14),
+			aiSecurityFindings: value(15),
+			aiMcpServers: value(16),
+			aiTraces: value(17),
+			aiInspections: value(18),
+			aiIncidents: value(19),
+			aiPendingApprovals: value(20)
 		},
 		features: {
 			ssoConfigured: Boolean(sso),
@@ -271,6 +287,42 @@ export async function exportOrganizationData(env: Env, orgId: string) {
 	const usageEvents = await env.DB.prepare(
 		"SELECT metric, quantity, source_id, period_start, occurred_at FROM organization_usage_events WHERE organization_id = ? ORDER BY occurred_at DESC LIMIT 5000"
 	).bind(orgId).all();
+	// AI exports include only organization-scoped, already-redacted evidence.
+	// Credential hashes, ingest-token hashes, encrypted provider secrets and
+	// raw prompts/responses are intentionally excluded.
+	const aiAssets = await env.DB.prepare(
+		"SELECT id, fingerprint, name, asset_kind, vendor, environment, discovery_source, owner_email, owner_name, sanctioned, is_shadow, risk_score, risk_severity, data_classes_json, capabilities_json, metadata_json, state, first_seen_at, last_seen_at, created_by, created_at, updated_at FROM ai_assets WHERE organization_id = ? ORDER BY last_seen_at DESC LIMIT 1000"
+	).bind(orgId).all();
+	const aiFindings = await env.DB.prepare(
+		"SELECT id, asset_id, rule_id, category, title, severity, evidence, recommendation, status, first_seen_at, last_seen_at, created_at, updated_at FROM ai_security_findings WHERE organization_id = ? ORDER BY last_seen_at DESC LIMIT 5000"
+	).bind(orgId).all();
+	const aiMcpServers = await env.DB.prepare(
+		"SELECT id, name, endpoint, transport, approval_status, auth_required, tools_json, approved_tools_json, data_classes_json, risk_score, discovery_source, approved_by, approved_at, first_seen_at, last_seen_at, created_by, created_at, updated_at FROM ai_mcp_servers WHERE organization_id = ? ORDER BY last_seen_at DESC LIMIT 1000"
+	).bind(orgId).all();
+	const aiTraces = await env.DB.prepare(
+		"SELECT id, trace_ref, asset_id, actor_type, actor_ref, intent, status, step_count, tool_call_count, risk_score, risk_severity, intent_alignment, started_at, ended_at, summary, metadata_json, created_at FROM ai_traces WHERE organization_id = ? ORDER BY started_at DESC LIMIT 1000"
+	).bind(orgId).all();
+	const aiTraceSteps = await env.DB.prepare(
+		"SELECT s.id, s.trace_id, s.step_index, s.step_type, s.name, s.target, s.direction, s.risk_score, s.decision, s.redacted_evidence_json, s.occurred_at FROM ai_trace_steps s JOIN ai_traces t ON t.id = s.trace_id AND t.organization_id = s.organization_id WHERE s.organization_id = ? ORDER BY s.occurred_at DESC LIMIT 5000"
+	).bind(orgId).all();
+	const aiInspections = await env.DB.prepare(
+		"SELECT id, asset_id, trace_ref, idempotency_key, direction, content_type, byte_size, redacted_excerpt, detected_categories_json, severity, risk_score, policy_decision, matched_policy_ids_json, enforcement_applied, source, created_at FROM ai_inspections WHERE organization_id = ? ORDER BY created_at DESC LIMIT 5000"
+	).bind(orgId).all();
+	const aiPolicies = await env.DB.prepare(
+		"SELECT id, name, description, policy_type, enabled, enforcement_mode, severity, rules_json, created_by, created_at, updated_at FROM ai_policies WHERE organization_id = ? ORDER BY name LIMIT 1000"
+	).bind(orgId).all();
+	const aiIncidents = await env.DB.prepare(
+		"SELECT id, dedupe_key, title, description, category, severity, status, asset_id, trace_ref, risk_score, assignee_user_id, first_seen_at, last_seen_at, occurrence_count, created_by, created_at, updated_at FROM ai_incidents WHERE organization_id = ? ORDER BY last_seen_at DESC LIMIT 2000"
+	).bind(orgId).all();
+	const aiIncidentHistory = await env.DB.prepare(
+		"SELECT id, incident_id, actor_user_id, action, from_status, to_status, note, created_at FROM ai_incident_history WHERE organization_id = ? ORDER BY created_at DESC LIMIT 5000"
+	).bind(orgId).all();
+	const aiGateway = await env.DB.prepare(
+		"SELECT mode, mcp_deny_by_default, require_mcp_auth, allow_blocking, authorized_by, authorized_at, created_at, updated_at FROM ai_gateway_config WHERE organization_id = ?"
+	).bind(orgId).first();
+	const aiApprovals = await env.DB.prepare(
+		"SELECT id, action, target_type, target_id, reason, status, requested_by, requested_at, decided_by, decided_at, decision_note, expires_at, created_at, updated_at FROM ai_enforcement_approvals WHERE organization_id = ? ORDER BY requested_at DESC LIMIT 2000"
+	).bind(orgId).all();
 	return {
 		product: "AgentGuard Global",
 		exportedAt: new Date().toISOString(),
@@ -292,6 +344,17 @@ export async function exportOrganizationData(env: Env, orgId: string) {
 		auditArchives: archives.results,
 		monitoringAssets: monitoringAssets.results,
 		monitoringIncidents: monitoringIncidents.results,
-		monitoringObservations: monitoringObservations.results
+		monitoringObservations: monitoringObservations.results,
+		aiAssets: aiAssets.results,
+		aiSecurityFindings: aiFindings.results,
+		aiMcpServers: aiMcpServers.results,
+		aiTraces: aiTraces.results,
+		aiTraceSteps: aiTraceSteps.results,
+		aiInspections: aiInspections.results,
+		aiPolicies: aiPolicies.results,
+		aiIncidents: aiIncidents.results,
+		aiIncidentHistory: aiIncidentHistory.results,
+		aiGateway,
+		aiEnforcementApprovals: aiApprovals.results
 	};
 }
