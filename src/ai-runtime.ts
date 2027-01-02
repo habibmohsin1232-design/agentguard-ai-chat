@@ -500,6 +500,11 @@ export interface ScheduledAiSecurityResult {
 	ran: boolean;
 	bucketStart: number;
 	approvalsExpired: number;
+	inspectionsRemoved: number;
+	tracesRemoved: number;
+	resolvedFindingsRemoved: number;
+	closedIncidentsRemoved: number;
+	decidedApprovalsRemoved: number;
 	anomaliesOpened: number;
 	failedOrganizations: number;
 	completedAt: number;
@@ -512,7 +517,7 @@ export interface ScheduledAiSecurityResult {
  */
 export async function runScheduledAiSecurity(env: Env, now = nowSeconds()): Promise<ScheduledAiSecurityResult> {
 	const bucketStart = now - (now % SCHEDULED_AI_INTERVAL_SECONDS);
-	const result: ScheduledAiSecurityResult = { ran: false, bucketStart, approvalsExpired: 0, anomaliesOpened: 0, failedOrganizations: 0, completedAt: now };
+	const result: ScheduledAiSecurityResult = { ran: false, bucketStart, approvalsExpired: 0, inspectionsRemoved: 0, tracesRemoved: 0, resolvedFindingsRemoved: 0, closedIncidentsRemoved: 0, decidedApprovalsRemoved: 0, anomaliesOpened: 0, failedOrganizations: 0, completedAt: now };
 	const claimKey = `ai-scheduled:${bucketStart}`;
 	const claim = await env.DB.prepare(
 		"INSERT INTO rate_limits (key_hash, window_start, count, expires_at) VALUES (?, ?, 1, ?) ON CONFLICT(key_hash, window_start) DO NOTHING RETURNING count"
@@ -528,12 +533,35 @@ export async function runScheduledAiSecurity(env: Env, now = nowSeconds()): Prom
 		let lastOrganizationId = "";
 		while (true) {
 			const page = await env.DB.prepare(
-				"SELECT id FROM organizations WHERE id > ? ORDER BY id LIMIT 100"
-			).bind(lastOrganizationId).all<{ id: string }>();
+				"SELECT id, ai_security_retention_days FROM organizations WHERE id > ? ORDER BY id LIMIT 100"
+			).bind(lastOrganizationId).all<{ id: string; ai_security_retention_days: number }>();
 			if (page.results.length === 0) break;
 			for (const organization of page.results) {
 				lastOrganizationId = organization.id;
 				try {
+					const retentionDays = Number.isInteger(organization.ai_security_retention_days)
+						&& organization.ai_security_retention_days >= 1
+						&& organization.ai_security_retention_days <= 3650
+						? organization.ai_security_retention_days : 180;
+					const retentionCutoff = now - retentionDays * 86400;
+					const purged = await env.DB.batch([
+						env.DB.prepare("DELETE FROM ai_inspections WHERE organization_id = ? AND created_at <= ?").bind(organization.id, retentionCutoff),
+						env.DB.prepare("DELETE FROM ai_traces WHERE organization_id = ? AND created_at <= ?").bind(organization.id, retentionCutoff),
+						env.DB.prepare("DELETE FROM ai_security_findings WHERE organization_id = ? AND status = 'resolved' AND updated_at <= ?").bind(organization.id, retentionCutoff),
+						env.DB.prepare("DELETE FROM ai_incidents WHERE organization_id = ? AND status IN ('resolved', 'closed') AND updated_at <= ?").bind(organization.id, retentionCutoff),
+						env.DB.prepare("DELETE FROM ai_enforcement_approvals WHERE organization_id = ? AND status IN ('approved', 'denied', 'expired') AND updated_at <= ?").bind(organization.id, retentionCutoff)
+					]);
+					const inspectionsRemoved = purged[0]?.meta.changes ?? 0;
+					const tracesRemoved = purged[1]?.meta.changes ?? 0;
+					const findingsRemoved = purged[2]?.meta.changes ?? 0;
+					const incidentsRemoved = purged[3]?.meta.changes ?? 0;
+					const approvalsRemoved = purged[4]?.meta.changes ?? 0;
+					result.inspectionsRemoved += inspectionsRemoved;
+					result.tracesRemoved += tracesRemoved;
+					result.resolvedFindingsRemoved += findingsRemoved;
+					result.closedIncidentsRemoved += incidentsRemoved;
+					result.decidedApprovalsRemoved += approvalsRemoved;
+
 					const flagged = await env.DB.prepare(
 						"SELECT COUNT(*) AS count FROM ai_inspections WHERE organization_id = ? AND severity IN ('high', 'medium') AND created_at >= ?"
 					).bind(organization.id, windowStart).first<{ count: number }>();
@@ -550,9 +578,20 @@ export async function runScheduledAiSecurity(env: Env, now = nowSeconds()): Prom
 						}, { now });
 						if (opened.opened) result.anomaliesOpened += 1;
 					}
+					if (inspectionsRemoved || tracesRemoved || findingsRemoved || incidentsRemoved || approvalsRemoved) {
+						await recordAuditEvent(env, organization.id, null, "ai.scheduled_retention_purged", {
+							retention_days: retentionDays,
+							inspections_removed: inspectionsRemoved,
+							traces_removed: tracesRemoved,
+							resolved_findings_removed: findingsRemoved,
+							closed_incidents_removed: incidentsRemoved,
+							decided_approvals_removed: approvalsRemoved
+						}, { createdAt: now, queueOutbox: false });
+					}
 					await recordAuditEvent(env, organization.id, null, "ai.scheduled_sweep_completed", {
 						bucket_start: bucketStart,
-						flagged_inspections: count
+						flagged_inspections: count,
+						retention_days: retentionDays
 					}, { createdAt: now, queueOutbox: false, eventId: `ai-scheduled:${organization.id}:${bucketStart}`, idempotent: true });
 				} catch (error) {
 					result.failedOrganizations += 1;
