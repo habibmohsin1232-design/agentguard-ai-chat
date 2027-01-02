@@ -234,7 +234,7 @@ Before a real deployment, configure the production D1 binding using its actual d
 
 Current intentional limitations:
 
-- SCIM bulk operations, organization-controlled chat audit, and a verified Stripe webhook receiver are implemented. Payment processing still depends on operator-configured Stripe secrets; enterprise contracts can still be administered manually.
+- SCIM bulk operations, organization-controlled chat audit, and a verified Stripe webhook receiver are implemented. Payment processing still depends on operator-configured Stripe secrets; enterprise contracts are administered only by the platform operator or verified Stripe billing events. Organization owners and admins have read-only contract status access and cannot grant themselves paid entitlements. For external invoices, use the protected `PLATFORM_ADMIN_TOKEN` Worker secret and the `PUT|DELETE /api/platform/orgs/{organizationId}/contract` endpoint from a trusted operator system; never expose this token to customer browser code.
 - No production D1 database ID is committed and no production migration was applied in this pass.
 - Email delivery requires real Resend configuration; tests mock the provider.
 - MFA, OIDC SSO, SCIM, API keys, SIEM, AI Gateway, and customer-managed AI discovery collectors require live staging verification with the relevant providers or customer-authorized collector. OIDC requires a provider discovery document, JWKS, and verified email claims.
