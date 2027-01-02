@@ -286,7 +286,7 @@ export async function runScheduledMonitoring(env: Env, now = nowSeconds()): Prom
 	}
 }
 
-async function ingestRateLimited(env: Env, request: Request, assetId: string): Promise<boolean> {
+export async function ingestRateLimited(env: Env, request: Request, assetId: string): Promise<boolean> {
 	const ip = request.headers.get("cf-connecting-ip") ?? "unknown";
 	const key = await sha256(`monitoring-ingest\n${ip}\n${assetId}`);
 	const now = nowSeconds();
