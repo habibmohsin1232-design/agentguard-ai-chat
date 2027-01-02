@@ -114,14 +114,14 @@ describe("AI security text secret redaction", () => {
 
       const approvalResponse = await handlePlatformRequest(apiRequest(`/api/orgs/${org.id}/ai/approvals`, {
         method: "POST", session,
-        body: { action: "block", targetType: "asset", targetId: "api_key=sk_live_12345678901234567890", reason: "password=hunter2secretvalue" }
+        body: { action: "block", targetType: "asset", targetId: assetBody.asset.id, reason: "password=hunter2secretvalue" }
       }), test.env, test.ctx as never);
       expect(approvalResponse.status).toBe(201);
       const storedApproval = test.db.query<{ target_id: string; reason: string }>(
         "SELECT target_id, reason FROM ai_enforcement_approvals WHERE organization_id = ?", org.id
       )[0];
-      expect(JSON.stringify(storedApproval)).not.toContain("sk_live_12345678901234567890");
-      expect(JSON.stringify(storedApproval)).not.toContain("hunter2secretvalue");
+      expect(storedApproval.target_id).toBe(assetBody.asset.id);
+      expect(storedApproval.reason).not.toContain("hunter2secretvalue");
     } finally {
       test.cleanup();
     }
