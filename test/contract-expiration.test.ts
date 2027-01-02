@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { handlePlatformRequest } from "../src/platform";
 import { runScheduledContractExpiry } from "../src/contracts";
-import { apiRequest, createTestEnv, seedMembership, seedOrganization, seedSession, seedUser } from "./helpers/platform";
+import { apiRequest, createTestEnv, seedOrganization } from "./helpers/platform";
 
 function seedContract(
 	test: ReturnType<typeof createTestEnv>,
@@ -108,11 +108,8 @@ describe("scheduled enterprise contract expiration", () => {
 
 	it("records consistent audit and outbox events for contract security changes", async () => {
 		const test = createTestEnv();
-		const owner = await seedUser(test.db, { email: "expiry-owner@example.test" });
+		test.env.PLATFORM_ADMIN_TOKEN = `agp_${"a".repeat(64)}`;
 		const org = seedOrganization(test.db, { name: "Configure Expiry Org" });
-		seedMembership(test.db, org.id, owner.id, "owner");
-		const session = await seedSession(test.db, { userId: owner.id, organizationId: org.id, token: "expiry-owner-session" });
-		test.db.execute("UPDATE sessions SET step_up_at = ? WHERE id = ?", Math.floor(Date.now() / 1000), session.sessionId);
 		const body = {
 			contractReference: "ENT-CFG-001",
 			planCode: "enterprise_standard",
@@ -124,12 +121,13 @@ describe("scheduled enterprise contract expiration", () => {
 			billingNotes: ""
 		};
 		try {
-			const created = await handlePlatformRequest(apiRequest(`/api/orgs/${org.id}/contract`, { method: "PUT", session, body }), test.env, test.ctx as never);
+			const headers = { Authorization: `Bearer ${test.env.PLATFORM_ADMIN_TOKEN}` };
+			const created = await handlePlatformRequest(apiRequest(`/api/platform/orgs/${org.id}/contract`, { method: "PUT", origin: false, headers, body }), test.env, test.ctx as never);
 			expect(created.status).toBe(200);
 			expect(auditCount(test, org.id, "contract.created")).toBe(1);
 			expect(outboxCount(test, org.id, "contract.created")).toBe(1);
 
-			const updated = await handlePlatformRequest(apiRequest(`/api/orgs/${org.id}/contract`, { method: "PUT", session, body: { ...body, seatLimit: 20 } }), test.env, test.ctx as never);
+			const updated = await handlePlatformRequest(apiRequest(`/api/platform/orgs/${org.id}/contract`, { method: "PUT", origin: false, headers, body: { ...body, seatLimit: 20 } }), test.env, test.ctx as never);
 			expect(updated.status).toBe(200);
 			expect(auditCount(test, org.id, "contract.updated")).toBe(1);
 			expect(outboxCount(test, org.id, "contract.updated")).toBe(1);
