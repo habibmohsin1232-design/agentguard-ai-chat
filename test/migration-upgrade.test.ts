@@ -15,7 +15,8 @@ const MIGRATION_0010 = readFileSync("migrations/0010_scim_manual_role_overrides.
 const MIGRATION_0011 = readFileSync("migrations/0011_ai_security.sql", "utf8");
 const MIGRATION_0012 = readFileSync("migrations/0012_tenant_integrity_and_siem_leases.sql", "utf8");
 const MIGRATION_0013 = readFileSync("migrations/0013_combined_asset_entitlements.sql", "utf8");
-const ALL_MIGRATIONS = [MIGRATION_0001, MIGRATION_0002, MIGRATION_0003, MIGRATION_0004, MIGRATION_0005, MIGRATION_0006, MIGRATION_0007, MIGRATION_0008, MIGRATION_0009, MIGRATION_0010, MIGRATION_0011, MIGRATION_0012, MIGRATION_0013];
+const MIGRATION_0014 = readFileSync("migrations/0014_session_sso_provenance.sql", "utf8");
+const ALL_MIGRATIONS = [MIGRATION_0001, MIGRATION_0002, MIGRATION_0003, MIGRATION_0004, MIGRATION_0005, MIGRATION_0006, MIGRATION_0007, MIGRATION_0008, MIGRATION_0009, MIGRATION_0010, MIGRATION_0011, MIGRATION_0012, MIGRATION_0013, MIGRATION_0014];
 
 function createDatabase(apply: string[] = [MIGRATION_0001]) {
 	const db = new DatabaseSync(":memory:");
@@ -829,6 +830,41 @@ describe("migration 0012 tenant integrity and SIEM leases", () => {
 			db.prepare("INSERT INTO ai_assets (id, organization_id, fingerprint, name, asset_kind, first_seen_at, last_seen_at, created_by, created_at, updated_at) VALUES ('ai-tenant-1', 'o1', 'fp-tenant-1', 'Tenant AI', 'ai_agent', ?, ?, 'u1', ?, ?)").run(now, now, now, now);
 			expect(() => db.prepare("INSERT INTO ai_traces (id, organization_id, trace_ref, asset_id, started_at, created_at) VALUES ('bad-trace', 'o2', 'trace-cross-org', 'ai-tenant-1', ?, ?)").run(now, now)).toThrow(/tenant_mismatch/);
 			expect(() => db.prepare("INSERT INTO ai_incidents (id, organization_id, dedupe_key, title, category, severity, asset_id, first_seen_at, last_seen_at, created_at, updated_at) VALUES ('bad-ai-incident', 'o2', 'cross-org', 'Bad', 'other', 'low', 'ai-tenant-1', ?, ?, ?, ?)").run(now, now, now, now)).toThrow(/tenant_mismatch/);
+			expect(integrity(db)).toBe("ok");
+			expect(foreignKeyViolations(db)).toEqual([]);
+		} finally {
+			db.close();
+		}
+	});
+});
+
+
+describe("migration 0014 session SSO provenance", () => {
+	it("records only OIDC or SAML evidence and removes it with its session or organization", () => {
+		const db = createDatabase(ALL_MIGRATIONS.slice(0, 13));
+		try {
+			seedRealisticData(db);
+			db.exec(MIGRATION_0014);
+			const now = 1_800_000_000;
+			db.prepare(
+				"INSERT INTO session_auth_methods (session_id, organization_id, protocol, issuer, authenticated_at) VALUES (?, ?, ?, ?, ?)"
+			).run("s1", "o1", "oidc", "https://idp.example.test", now);
+			expect(db.prepare("SELECT session_id, organization_id, protocol, issuer FROM session_auth_methods WHERE session_id = ?").get("s1")).toEqual({
+				session_id: "s1",
+				organization_id: "o1",
+				protocol: "oidc",
+				issuer: "https://idp.example.test"
+			});
+			expect(() => db.prepare(
+				"INSERT INTO session_auth_methods (session_id, organization_id, protocol, issuer, authenticated_at) VALUES (?, ?, ?, ?, ?)"
+			).run("s2", "o1", "password", "https://idp.example.test", now)).toThrow();
+			db.prepare("DELETE FROM sessions WHERE id = ?").run("s1");
+			expect(db.prepare("SELECT COUNT(*) AS count FROM session_auth_methods WHERE session_id = ?").get("s1")).toEqual({ count: 0 });
+			db.prepare(
+				"INSERT INTO session_auth_methods (session_id, organization_id, protocol, issuer, authenticated_at) VALUES (?, ?, ?, ?, ?)"
+			).run("s2", "o1", "saml", "saml:o1:https://idp.example.test", now);
+			db.prepare("DELETE FROM organizations WHERE id = ?").run("o1");
+			expect(db.prepare("SELECT COUNT(*) AS count FROM session_auth_methods WHERE organization_id = ?").get("o1")).toEqual({ count: 0 });
 			expect(integrity(db)).toBe("ok");
 			expect(foreignKeyViolations(db)).toEqual([]);
 		} finally {
