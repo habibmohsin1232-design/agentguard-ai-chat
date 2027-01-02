@@ -2671,7 +2671,47 @@ async function stripeWebhook(request: Request, env: Env): Promise<Response> {
 	if (!secret) return fail("Stripe webhook is not configured", 503);
 	const signature = request.headers.get("stripe-signature");
 	if (!signature) return fail("Missing Stripe signature", 400);
-	const raw = await request.text();
+	const contentType = request.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+	if (contentType !== "application/json") return fail("Content-Type must be application/json", 415);
+	const maxBytes = 1024 * 1024;
+	const declaredLength = request.headers.get("content-length");
+	if (declaredLength !== null) {
+		if (!Array.from(declaredLength).every(char => char >= "0" && char <= "9")) return fail("Invalid content length", 400);
+		if (Number(declaredLength) > maxBytes) return fail("Webhook payload is too large", 413);
+	}
+	if (!request.body) return fail("Webhook payload is required", 400);
+	const reader = request.body.getReader();
+	const chunks: Uint8Array[] = [];
+	let totalBytes = 0;
+	try {
+		while (true) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			if (!value) continue;
+			totalBytes += value.byteLength;
+			if (totalBytes > maxBytes) {
+				await reader.cancel();
+				return fail("Webhook payload is too large", 413);
+			}
+			chunks.push(value);
+		}
+	} catch {
+		return fail("Invalid webhook payload", 400);
+	} finally {
+		reader.releaseLock();
+	}
+	const payloadBytes = new Uint8Array(totalBytes);
+	let payloadOffset = 0;
+	for (const chunk of chunks) {
+		payloadBytes.set(chunk, payloadOffset);
+		payloadOffset += chunk.byteLength;
+	}
+	let raw: string;
+	try {
+		raw = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(payloadBytes);
+	} catch {
+		return fail("Webhook payload must be valid UTF-8", 400);
+	}
 	const parts = signature.split(",").map(part => part.trim());
 	const timestamp = parts.find(part => part.startsWith("t="))?.slice(2);
 	const v1Signatures = parts.filter(part => part.startsWith("v1=")).map(part => part.slice(3));
@@ -2687,9 +2727,9 @@ async function stripeWebhook(request: Request, env: Env): Promise<Response> {
 	}
 	let event: any;
 	try { event = JSON.parse(raw); } catch { return fail("Invalid webhook payload", 400); }
-	if (!event || typeof event.id !== "string" || typeof event.type !== "string") return fail("Invalid Stripe event", 400);
-	const eventId = event.id.slice(0, 255);
-	const eventType = event.type.slice(0, 100);
+	if (!event || typeof event.id !== "string" || !event.id.trim() || event.id.length > 255 || typeof event.type !== "string" || !event.type.trim() || event.type.length > 100) return fail("Invalid Stripe event", 400);
+	const eventId = event.id;
+	const eventType = event.type;
 	const object = event?.data?.object ?? {};
 	const organizationId = typeof object?.metadata?.organization_id === "string"
 		? object.metadata.organization_id
@@ -2697,18 +2737,32 @@ async function stripeWebhook(request: Request, env: Env): Promise<Response> {
 			? object.client_reference_id
 			: null;
 	const payloadHash = await sha256(raw);
+	let webhookEventId = crypto.randomUUID();
 	try {
 		await env.DB.prepare(
-			"INSERT INTO billing_webhook_events (id, provider, event_id, event_type, organization_id, received_at, payload_hash) VALUES (?, 'stripe', ?, ?, ?, ?, ?)"
-		).bind(crypto.randomUUID(), eventId, eventType, organizationId, nowSeconds(), payloadHash).run();
+			"INSERT INTO billing_webhook_events (id, provider, event_id, event_type, organization_id, received_at, status, payload_hash) VALUES (?, 'stripe', ?, ?, ?, ?, 'received', ?)"
+		).bind(webhookEventId, eventId, eventType, organizationId, nowSeconds(), payloadHash).run();
 	} catch (error) {
-		// Only a stored event with the same provider event ID is a replay. Other
-		// database failures must surface so Stripe retries the delivery.
+		// An event is complete only after side effects have succeeded. Identical
+		// retries of incomplete events may reclaim their processing lease.
 		const existing = await env.DB.prepare(
-			"SELECT id FROM billing_webhook_events WHERE provider = 'stripe' AND event_id = ?"
-		).bind(eventId).first<{ id: string }>();
+			"SELECT id, status, payload_hash FROM billing_webhook_events WHERE provider = 'stripe' AND event_id = ?"
+		).bind(eventId).first<{ id: string; status: string; payload_hash: string }>();
 		if (!existing) throw error;
-		return json({ received: true, duplicate: true });
+		if (existing.payload_hash !== payloadHash) return fail("Stripe event ID was reused with a different payload", 409);
+		if (existing.status === "processed") return json({ received: true, duplicate: true });
+		webhookEventId = existing.id;
+	}
+	const claimTime = nowSeconds();
+	const claim = await env.DB.prepare(
+		"UPDATE billing_webhook_events SET status = 'processing', received_at = ? " +
+		"WHERE id = ? AND payload_hash = ? AND (status = 'received' OR (status = 'processing' AND received_at <= ?))"
+	).bind(claimTime, webhookEventId, payloadHash, claimTime - 60).run();
+	if ((claim.meta.changes ?? 0) !== 1) {
+		const latest = await env.DB.prepare("SELECT status FROM billing_webhook_events WHERE id = ?")
+			.bind(webhookEventId).first<{ status: string }>();
+		if (latest?.status === "processed") return json({ received: true, duplicate: true });
+		return fail("Stripe event is already being processed; retry later", 503);
 	}
 
 	// Server-side organization validation: ignore events that do not identify a known organization.
