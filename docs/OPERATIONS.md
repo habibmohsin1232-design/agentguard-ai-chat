@@ -51,7 +51,7 @@ npm run restore:local -- --backup ./backups/<file>.sqlite --manifest ./backups/<
 Use `--hmac-key-file <path>` instead of the environment variable when preferred. The key is never written to the manifest or output.
 
 - Backup runs `PRAGMA integrity_check` and `PRAGMA foreign_key_check` on source and copy, compares table names and row counts, creates files with mode `0600`, signs the manifest with HMAC-SHA256, fsyncs, and renames atomically.
-- Format is `agentguard-local-backup-v2` with `hmacAlgorithm: "HMAC-SHA256"`. Schema version 8 requires all enterprise, monitoring, SAML, SCIM Groups, SCIM group role mappings, contract, usage, and billing webhook tables. Migration 0010 adds columns to `organization_members` but does not add a table or change the backup schema version.
+- Format is `agentguard-local-backup-v2` with `hmacAlgorithm: "HMAC-SHA256"`. Schema version 10 includes the enterprise, monitoring, SAML, SCIM Groups, contract, usage, billing, AI security, and session SSO provenance tables. Migration 0010 adds columns to `organization_members` without adding a table; migration 0014 adds `session_auth_methods`, which records the successful OIDC/SAML method used for a session.
 - Restore verifies the manifest shape and HMAC first, then file size, SHA-256, SQLite integrity, foreign keys, schema version, table list, and row counts. It copies to a mode-0600 temporary file, re-verifies, and atomically replaces the target. Existing targets require `--force`.
 
 ## Production backup and recovery requirements
