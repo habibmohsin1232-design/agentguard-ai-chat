@@ -267,7 +267,7 @@ describe("local backup and restore automation", () => {
 		expect(inspectSqliteDatabase(targetPath).tables).toContain("billing_webhook_events");
 	});
 
-	it("restores a current schema v9 backup", () => {
+	it("restores a current schema v10 backup", () => {
 		const directory = tempDirectory();
 		const sourcePath = createSeededDatabase(directory);
 		const result = backupLocalDatabase({
@@ -282,7 +282,7 @@ describe("local backup and restore automation", () => {
 			targetPath,
 			hmacKey: TEST_BACKUP_HMAC_KEY
 		});
-		expect(restored.schemaVersion).toBe(9);
+		expect(restored.schemaVersion).toBe(10);
 		expect(restored.tables).toContain("billing_webhook_events");
 		expect(restored.tables).toContain("scim_group_role_mappings");
 		expect(restored.tables).toContain("ai_assets");
