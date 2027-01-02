@@ -524,6 +524,7 @@ export async function runScheduledAiSecurity(env: Env, now = nowSeconds()): Prom
 			"UPDATE ai_enforcement_approvals SET status = 'expired', updated_at = ? WHERE status = 'pending' AND expires_at IS NOT NULL AND expires_at <= ?"
 		).bind(now, now).run();
 		result.approvalsExpired = expired.meta.changes ?? 0;
+		const windowStart = now - ANOMALY_WINDOW_SECONDS;
 		let lastOrganizationId = "";
 		while (true) {
 			const page = await env.DB.prepare(
