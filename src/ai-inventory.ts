@@ -1,10 +1,10 @@
 import type { Env, SessionContext } from "./types";
 import { asString, fail, isRecord, json, nowSeconds, readJsonBody, type JsonRecord } from "./http";
 import { redactSecrets } from "./siem";
-import { sha256, validEmail } from "./security";
+import { validEmail } from "./security";
 import { recordAuditEvent } from "./audit";
 import { entitlementError } from "./contracts";
-import { authenticateMonitoringIngest, ingestRateLimited, type MonitoringAssetRow } from "./monitoring";
+import { authenticateMonitoringIngest, ingestRateLimited } from "./monitoring";
 import { clampScore, highestSeverity, parseJsonObject, parseLimit, parseStringArray, readStringArrayField, riskSeverityForScore, severityRank, stringifyArray } from "./ai-shared";
 
 /**
