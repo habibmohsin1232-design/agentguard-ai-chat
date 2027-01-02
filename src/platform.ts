@@ -378,7 +378,19 @@ async function csrfValid(request: Request, session: SessionContext): Promise<boo
 	return Boolean(supplied && supplied.length <= 200 && await sha256(supplied) === session.csrfToken);
 }
 
-async function createSession(env: Env, request: Request, user: AuthUser, activeOrgId: string | null): Promise<{ sessionId: string; token: string; csrf: string }> {
+interface SsoSessionProvenance {
+	organizationId: string;
+	protocol: "oidc" | "saml";
+	issuer: string;
+}
+
+async function createSession(
+	env: Env,
+	request: Request,
+	user: AuthUser,
+	activeOrgId: string | null,
+	ssoProvenance?: SsoSessionProvenance
+): Promise<{ sessionId: string; token: string; csrf: string }> {
 	const previousToken = getCookie(request, SESSION_COOKIE);
 	if (previousToken) {
 		await env.DB.prepare("DELETE FROM sessions WHERE token_hash = ?").bind(await sha256(previousToken)).run();
@@ -387,9 +399,22 @@ async function createSession(env: Env, request: Request, user: AuthUser, activeO
 	const csrf = randomToken(24);
 	const sessionId = crypto.randomUUID();
 	const now = nowSeconds();
-	await env.DB.prepare(
+	const sessionInsert = env.DB.prepare(
 		"INSERT INTO sessions (id, user_id, token_hash, csrf_hash, active_org_id, created_at, expires_at, step_up_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
-	).bind(sessionId, user.id, await sha256(token), await sha256(csrf), activeOrgId, now, now + SESSION_SECONDS, now).run();
+	).bind(sessionId, user.id, await sha256(token), await sha256(csrf), activeOrgId, now, now + SESSION_SECONDS, now);
+	if (ssoProvenance) {
+		if (!activeOrgId || activeOrgId !== ssoProvenance.organizationId) {
+			throw new Error("SSO session organization does not match its authentication evidence");
+		}
+		await env.DB.batch([
+			sessionInsert,
+			env.DB.prepare(
+				"INSERT INTO session_auth_methods (session_id, organization_id, protocol, issuer, authenticated_at) VALUES (?, ?, ?, ?, ?)"
+			).bind(sessionId, ssoProvenance.organizationId, ssoProvenance.protocol, ssoProvenance.issuer, now)
+		]);
+	} else {
+		await sessionInsert.run();
+	}
 	return { sessionId, token, csrf };
 }
 
@@ -461,17 +486,24 @@ async function organizationRequiresMfa(env: Env, organizationId: string): Promis
 	return row?.require_mfa === 1;
 }
 
-async function hasActiveSsoIdentity(env: Env, userId: string): Promise<boolean> {
-	const row = await env.DB.prepare("SELECT 1 AS present FROM sso_identities WHERE user_id = ? AND disabled_at IS NULL LIMIT 1").bind(userId).first<{ present: number }>();
+async function hasActiveSsoSession(env: Env, userId: string, organizationId: string, sessionId: string): Promise<boolean> {
+	const row = await env.DB.prepare(
+		"SELECT 1 AS present FROM session_auth_methods sam " +
+		"JOIN sessions s ON s.id = sam.session_id AND s.user_id = ? " +
+		"JOIN sso_identities si ON si.user_id = s.user_id AND si.organization_id = sam.organization_id " +
+		"AND si.issuer = sam.issuer AND si.disabled_at IS NULL " +
+		"WHERE sam.session_id = ? AND sam.organization_id = ? LIMIT 1"
+	).bind(userId, sessionId, organizationId).first<{ present: number }>();
 	return row?.present === 1;
 }
 
-async function mfaEnrollmentRequired(env: Env, userId: string, organizationId: string): Promise<boolean> {
+async function mfaEnrollmentRequired(env: Env, userId: string, organizationId: string, sessionId: string): Promise<boolean> {
 	if (!(await organizationRequiresMfa(env, organizationId))) return false;
 	const mfa = await env.DB.prepare("SELECT enabled FROM user_mfa WHERE user_id = ?").bind(userId).first<{ enabled: number }>();
 	if (mfa?.enabled === 1) return false;
-	// Accounts linked to an SSO identity delegate multi-factor authentication to the identity provider.
-	return !(await hasActiveSsoIdentity(env, userId));
+	// Only the current session's successful SSO authentication may delegate MFA to the IdP.
+	// A password session for an SSO-linked account must still satisfy local MFA.
+	return !(await hasActiveSsoSession(env, userId, organizationId, sessionId));
 }
 
 async function requireRole(env: Env, request: Request, organizationId: string, permission: Parameters<typeof can>[1]): Promise<{ session: SessionContext; role: Role } | Response> {
@@ -495,7 +527,7 @@ async function requireRole(env: Env, request: Request, organizationId: string, p
 	const role = await organizationRole(env, organizationId, session.user.id);
 	if (!role) return fail("Organization not found", 404);
 	if (!can(role, permission)) return fail("You do not have permission to perform this action", 403);
-	if (!session.viaApiKey && await mfaEnrollmentRequired(env, session.user.id, organizationId)) {
+	if (!session.viaApiKey && await mfaEnrollmentRequired(env, session.user.id, organizationId, session.sessionId)) {
 		return json({ error: "Multi-factor authentication is required for this organization. Enable MFA in account security to continue.", mfaEnrollmentRequired: true }, 403);
 	}
 	if (request.method !== "GET" && !session.viaApiKey && !await csrfValid(request, session)) return fail("Invalid CSRF token", 403);
@@ -696,7 +728,7 @@ async function sessionInfo(request: Request, env: Env): Promise<Response> {
 	const auth = await env.DB.prepare("SELECT COUNT(*) AS count, MIN(created_at) AS first_at FROM sessions WHERE user_id = ? AND expires_at > ?").bind(session.user.id, nowSeconds()).first<{ count: number; first_at: number | null }>();
 	const csrfToken = randomToken(24);
 	await env.DB.prepare("UPDATE sessions SET csrf_hash = ? WHERE id = ?").bind(await sha256(csrfToken), session.sessionId).run();
-	const mfaEnrollmentRequiredForOrg = Boolean(row?.active_org_id && await mfaEnrollmentRequired(env, session.user.id, row.active_org_id));
+	const mfaEnrollmentRequiredForOrg = Boolean(row?.active_org_id && await mfaEnrollmentRequired(env, session.user.id, row.active_org_id, session.sessionId));
 	return json({
 		user: session.user,
 		organizationId: row?.active_org_id ?? null,
@@ -1766,7 +1798,13 @@ async function ssoCallback(request: Request, env: Env): Promise<Response> {
 			provisioned = true;
 		} else return ssoFailure(403);
 	}
-	const session = await createSession(env, request, { id: userId, email: userEmail, name: userName }, config.organization_id);
+	const session = await createSession(
+		env,
+		request,
+		{ id: userId, email: userEmail, name: userName },
+		config.organization_id,
+		{ organizationId: config.organization_id, protocol: "oidc", issuer: discovery.issuer }
+	);
 	await env.DB.prepare("UPDATE users SET last_login_at = ? WHERE id = ?").bind(now, userId).run();
 	await logEvent(env, config.organization_id, userId, "sso.login", { provider: config.provider_name, provisioned, linked: linkedIdentity, created_user: createdUser });
 	if (provisioned) await logEvent(env, config.organization_id, userId, "member.sso_provisioned", { role });
@@ -1939,7 +1977,13 @@ async function samlCallback(request: Request, env: Env): Promise<Response> {
 			provisioned = true;
 		} else return ssoFailure(403);
 	}
-	const session = await createSession(env, request, { id: userId, email: userEmail, name: userName }, orgId);
+	const session = await createSession(
+		env,
+		request,
+		{ id: userId, email: userEmail, name: userName },
+		orgId,
+		{ organizationId: orgId, protocol: "saml", issuer: identity.issuer }
+	);
 	await env.DB.prepare("UPDATE users SET last_login_at = ? WHERE id = ?").bind(now, userId).run();
 	await logEvent(env, orgId, userId, "sso.login", { provider: config.provider_name, protocol: "saml", provisioned, linked: linkedIdentity, created_user: createdUser });
 	if (provisioned) await logEvent(env, orgId, userId, "member.sso_provisioned", { role, protocol: "saml" });
