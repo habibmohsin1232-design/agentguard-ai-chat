@@ -156,7 +156,9 @@ describe("Cloudflare Access JWT gate", () => {
 		const issuer = nextIssuer();
 		installJwksFetch();
 		const unsupported = await signedToken(issuer, {}, { alg: "HS256", typ: "JWT", kid: "access-test-key" });
-		const altered = (await signedToken(issuer)).replace(/.$/, "A");
+		const validToken = await signedToken(issuer);
+		const [validHeader, validPayload, validSignature] = validToken.split(".");
+		const altered = `${validHeader}.${validPayload}.${validSignature[0] === "A" ? "B" : "A"}${validSignature.slice(1)}`;
 		const env = testEnv({ CF_ACCESS_TEAM_DOMAIN: issuer, CF_ACCESS_AUD: ACCESS_AUD });
 		expect((await verifyCloudflareAccessRequest(accessRequest(unsupported), env))?.status).toBe(403);
 		expect((await verifyCloudflareAccessRequest(accessRequest(altered), env))?.status).toBe(403);
