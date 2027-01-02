@@ -85,8 +85,27 @@ describe("AI security platform API authorization and tenant isolation", () => {
 			expect(viewerForbidden.status).toBe(403);
 			const analystAllowed = await createAiAsset(test, analystSession, org.id, { name: "Analyst Agent", assetKind: "ai_agent" });
 			expect(analystAllowed.status).toBe(201);
+			const analystAsset = await analystAllowed.json() as { asset: { id: string; sanctioned: boolean; isShadow: boolean } };
+			expect(analystAsset.asset.sanctioned).toBe(false);
+			expect(analystAsset.asset.isShadow).toBe(true);
+
+			const analystCannotSelfApprove = await createAiAsset(test, analystSession, org.id, {
+				name: "Analyst Self Approved Agent", assetKind: "ai_agent", sanctioned: true
+			});
+			expect(analystCannotSelfApprove.status).toBe(403);
+
 			const ownerAllowed = await createAiAsset(test, ownerSession, org.id, { name: "Owner Agent", assetKind: "ai_agent" });
 			expect(ownerAllowed.status).toBe(201);
+			const ownerAsset = await ownerAllowed.json() as { asset: { id: string } };
+			const analystCannotApproveExisting = await handlePlatformRequest(apiRequest("/api/orgs/" + org.id + "/ai/assets/" + ownerAsset.asset.id, {
+				method: "PATCH", session: analystSession, body: { sanctioned: true }
+			}), test.env, test.ctx as never);
+			expect(analystCannotApproveExisting.status).toBe(403);
+			const ownerCanApprove = await handlePlatformRequest(apiRequest("/api/orgs/" + org.id + "/ai/assets/" + ownerAsset.asset.id, {
+				method: "PATCH", session: ownerSession, body: { sanctioned: true }
+			}), test.env, test.ctx as never);
+			expect(ownerCanApprove.status).toBe(200);
+			expect((await ownerCanApprove.json() as { asset: { sanctioned: boolean; isShadow: boolean } }).asset).toMatchObject({ sanctioned: true, isShadow: false });
 
 			// The analyst can read and manage but must not be able to change the gateway.
 			const gatewayForbidden = await handlePlatformRequest(apiRequest(`/api/orgs/${org.id}/ai/gateway`, { method: "PATCH", session: analystSession, body: { mode: "enforce" } }), test.env, test.ctx as never);
