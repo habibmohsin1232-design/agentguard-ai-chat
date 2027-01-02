@@ -1,10 +1,7 @@
 name: Deploy Preview Worker
 
+# Keep preview creation explicit. Pushes and pull requests run checks only.
 on:
-  push:
-    branches: [agentguard-platform-completion-v1, agentguard-platform-security-completion]
-  pull_request:
-    branches: [agentguard-foundation-v1, agentguard-platform-completion-v1]
   workflow_dispatch:
 
 concurrency:
@@ -35,8 +32,7 @@ jobs:
       - name: Type-check and Wrangler dry-run
         run: npm run check
 
-      # Create an isolated Workers Preview URL for this branch. This is not
-      # a Production deployment and does not modify the main branch.
+      # This workflow only runs when a maintainer explicitly dispatches it.
       - name: Create Cloudflare Preview (not production)
         run: npx wrangler preview --json
         env:
