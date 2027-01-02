@@ -52,6 +52,7 @@ Required runtime configuration:
 | `EMAIL_API_KEY` | Secret | Resend API key for password reset and invitation mail |
 | `CREDENTIAL_ENCRYPTION_KEY` | Secret | 32 random bytes, Base64 or Base64URL encoded; required for MFA, OIDC client secrets, and SIEM signing secrets |
 | `AUDIT_ARCHIVE_HMAC_KEY` | Secret | At least 32 random characters; required for signed audit archive creation and verification |
+| `PLATFORM_ADMIN_TOKEN` | Optional secret | High-entropy `agp_` token for trusted operator-managed external-invoice contract administration; never expose to customers or browser code |
 
 Generate the two application cryptographic keys locally. Do not paste their output into a repository file:
 
@@ -68,6 +69,9 @@ Example secret commands (run locally in a trusted terminal; the CLI prompts for 
 npx wrangler secret put EMAIL_API_KEY
 npx wrangler secret put CREDENTIAL_ENCRYPTION_KEY
 npx wrangler secret put AUDIT_ARCHIVE_HMAC_KEY
+# For external-invoice contract operations, generate and store a separate token:
+printf 'agp_%s\\n' "$(openssl rand -hex 32)"
+npx wrangler secret put PLATFORM_ADMIN_TOKEN
 ```
 
 Set `APP_ORIGIN`, `PUBLIC_APP_URL`, and `EMAIL_FROM` as Worker variables. If using Cloudflare Access as an additional edge gate, set all three:
@@ -82,7 +86,8 @@ Optional settings must only be added when the corresponding service has been cre
 
 - `AI_GATEWAY_URL` and `AI_GATEWAY_TOKEN`: optional Cloudflare AI Gateway; Workers AI is the fallback.
 - `SECURITY_ALERT_WEBHOOK_URL` and `SECURITY_ALERT_WEBHOOK_TOKEN`: optional HTTPS security-alert receiver.
-- `STRIPE_WEBHOOK_SECRET` and the `STRIPE_PRICE_ENTERPRISE_*` variables: optional verified billing integration.
+- `STRIPE_WEBHOOK_SECRET` and the `STRIPE_PRICE_ENTERPRISE_*` variables: optional verified billing integration. Paid entitlements are granted only by configured Stripe Price IDs and paid/active subscription evidence.
+- `PLATFORM_ADMIN_TOKEN`: optional for external invoices. Customers can only read contract status; the platform operator uses `PUT|DELETE /api/platform/orgs/{organizationId}/contract` with the token as a Bearer credential. Audit entries identify the actor as the platform system (null user), and the token must remain a Worker secret.
 - `CHAT_RETENTION_DAYS` and `AUDIT_ARCHIVE_AFTER_DAYS`: optional retention overrides.
 
 ## 3. Configure GitHub Production environment
