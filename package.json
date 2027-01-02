@@ -29,7 +29,7 @@
 	"scripts": {
 		"backup:local": "node scripts/backup-local.mjs",
 		"cf-typegen": "wrangler types",
-		"check": "tsc --noEmit && wrangler deploy --dry-run",
+		"check": "tsc --noEmit && npm run validate:openapi && wrangler deploy --dry-run",
 		"deploy": "wrangler deploy",
 		"dev": "wrangler dev",
 		"e2e:dev": "wrangler dev --config wrangler.e2e.jsonc",
@@ -39,7 +39,8 @@
 		"test": "vitest run",
 		"test:e2e": "vitest run --config vitest.e2e.config.mts",
 		"test:migrations": "vitest run test/migration-upgrade.test.ts",
-		"validate:openapi": "redocly lint openapi/agentguard.yaml"
+		"validate:openapi": "redocly lint openapi/agentguard.yaml",
+		"smoke:staging": "node scripts/staging-smoke.mjs"
 	},
 	"dependencies": {
 		"@node-saml/node-saml": "^5.3.0"
