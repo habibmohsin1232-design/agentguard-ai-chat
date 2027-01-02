@@ -2,6 +2,11 @@ name: Verify Preview D1 (read-only)
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - agentguard-platform-completion-v1
+    paths:
+      - .github/workflows/preview-d1-verify.yml
 
 permissions:
   contents: read
