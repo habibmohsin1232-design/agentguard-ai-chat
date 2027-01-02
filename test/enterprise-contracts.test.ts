@@ -95,6 +95,13 @@ describe("enterprise contracts, entitlements, and usage metering", () => {
 
       expect((await platformContractCall(test, org.id, "PUT", validContract, "")).status).toBe(403);
       expect((await platformContractCall(test, org.id, "PUT", validContract, `agp_${"b".repeat(64)}`)).status).toBe(403);
+      const adminTokenOnUnrelatedRoute = await handlePlatformRequest(apiRequest("/api/logout", {
+        method: "POST",
+        origin: false,
+        headers: { Authorization: `Bearer ${test.env.PLATFORM_ADMIN_TOKEN}` }
+      }), test.env, test.ctx as never);
+      expect(adminTokenOnUnrelatedRoute.status).toBe(403);
+      expect(await adminTokenOnUnrelatedRoute.json()).toMatchObject({ error: "Invalid request origin" });
 
       // Validation.
       for (const planCode of ["free", "pro", "business", "consumer_plus", ""]) {
