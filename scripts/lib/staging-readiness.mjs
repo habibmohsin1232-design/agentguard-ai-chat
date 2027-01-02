@@ -468,7 +468,8 @@ export function checkScheduledTasks({ config, indexSource }) {
 	if (!/minute\s*%\s*15\s*===\s*0/.test(source) ||
 		!/runScheduledMaintenance\(env,\s*now\)/.test(source) ||
 		!/runScheduledMonitoring\(env,\s*now\)/.test(source) ||
-		!/runScheduledAiSecurity\(env,\s*now\)/.test(source)) {
+		!/runScheduledAiSecurity\(env,\s*now\)/.test(source) ||
+		!/runScheduledContractExpiry\(env,\s*now\)/.test(source)) {
 		blockers.push("QUARTER_HOUR_MAINTENANCE_SCHEDULE_MISSING");
 	}
 	return {
