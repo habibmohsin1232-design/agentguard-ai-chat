@@ -1,9 +1,10 @@
 import type { Env, SessionContext } from "./types";
-import { asString, fail, json, nowSeconds, readJsonBody, type JsonRecord } from "./http";
+import { asString, fail, isRecord, json, nowSeconds, readJsonBody, type JsonRecord } from "./http";
 import { redactSecrets } from "./siem";
-import { validEmail } from "./security";
+import { sha256, validEmail } from "./security";
 import { recordAuditEvent } from "./audit";
 import { entitlementError } from "./contracts";
+import { authenticateMonitoringIngest, ingestRateLimited, type MonitoringAssetRow } from "./monitoring";
 import { clampScore, highestSeverity, parseJsonObject, parseLimit, parseStringArray, readStringArrayField, riskSeverityForScore, severityRank, stringifyArray } from "./ai-shared";
 
 /**
@@ -319,6 +320,216 @@ function sanitizeMetadata(input: unknown): string | null {
 	const jsonText = JSON.stringify(redactSecrets(input as JsonRecord));
 	if (new TextEncoder().encode(jsonText).byteLength > 16384) return null;
 	return jsonText;
+}
+
+const COLLECTOR_DISCOVERY_SOURCES = ["endpoint", "browser", "code_repository", "cloud", "network", "integration", "collector"] as const;
+
+interface DiscoveredAiAssetInput {
+	fingerprint: string;
+	name: string;
+	assetKind: string;
+	vendor: string;
+	environment: string;
+	discoverySource: (typeof COLLECTOR_DISCOVERY_SOURCES)[number];
+	ownerEmail: string | null;
+	ownerName: string | null;
+	dataClasses: string[];
+	capabilities: string[];
+	metadataJson: string;
+}
+
+/**
+ * Ingests inventory reported by a customer-managed, read-only collector.
+ * The collector credential scopes every write to the monitoring asset's
+ * organization. New discoveries default to unsanctioned; only a human can
+ * sanction them through the authenticated organization controls.
+ */
+export async function ingestDiscoveredAiAssets(request: Request, env: Env): Promise<Response> {
+	const collector = await authenticateMonitoringIngest(request, env);
+	if (!collector) return fail("Invalid discovery collector credential", 401);
+	try {
+		if (await ingestRateLimited(env, request, collector.id)) return fail("Too many discovery batches. Try again later.", 429);
+	} catch {
+		return fail("Service temporarily unavailable", 503);
+	}
+
+	const input = await readJsonBody(request, 64 * 1024);
+	if (input instanceof Response) return input;
+	if (!Array.isArray(input.assets) || input.assets.length < 1 || input.assets.length > 25) {
+		return fail("assets must contain between 1 and 25 discovered assets", 400);
+	}
+	const defaultSource = input.discoverySource === undefined ? "collector" : asString(input.discoverySource, 30);
+	if (!defaultSource || !(COLLECTOR_DISCOVERY_SOURCES as readonly string[]).includes(defaultSource)) {
+		return fail("discoverySource is invalid", 400);
+	}
+
+	const normalized: DiscoveredAiAssetInput[] = [];
+	const fingerprints = new Set<string>();
+	for (const entry of input.assets) {
+		if (!isRecord(entry)) return fail("Each discovered asset must be a JSON object", 400);
+		const name = asString(entry.name, 120);
+		if (!name) return fail("Each asset requires a name of 1 to 120 characters", 400);
+		const assetKind = asString(entry.assetKind, 40);
+		if (!assetKind || !(AI_ASSET_KINDS as readonly string[]).includes(assetKind)) return fail("assetKind is invalid", 400);
+		const fingerprint = asString(entry.fingerprint, 200);
+		if (!fingerprint || !/^[A-Za-z0-9._:-]{1,200}$/.test(fingerprint)) return fail("fingerprint must be a stable opaque identifier of 1 to 200 characters", 400);
+		if (fingerprints.has(fingerprint)) return fail("A discovery batch cannot contain duplicate fingerprints", 400);
+		fingerprints.add(fingerprint);
+
+		const vendor = entry.vendor === undefined || entry.vendor === "" ? "" : asString(entry.vendor, 120);
+		if (vendor === null) return fail("vendor must be 120 characters or fewer", 400);
+		const environment = entry.environment === undefined ? collector.environment : asString(entry.environment, 20);
+		if (!environment || !(AI_ENVIRONMENTS as readonly string[]).includes(environment)) return fail("environment is invalid", 400);
+		const discoverySource = entry.discoverySource === undefined ? defaultSource : asString(entry.discoverySource, 30);
+		if (!discoverySource || !(COLLECTOR_DISCOVERY_SOURCES as readonly string[]).includes(discoverySource)) return fail("discoverySource is invalid", 400);
+
+		let ownerEmail: string | null = null;
+		if (entry.ownerEmail !== undefined && entry.ownerEmail !== null && entry.ownerEmail !== "") {
+			if (!validEmail(entry.ownerEmail)) return fail("ownerEmail is invalid", 400);
+			ownerEmail = entry.ownerEmail.trim().toLowerCase();
+		}
+		const ownerName = entry.ownerName === undefined || entry.ownerName === null || entry.ownerName === "" ? null : asString(entry.ownerName, 120);
+		if (entry.ownerName !== undefined && entry.ownerName !== null && entry.ownerName !== "" && ownerName === null) return fail("ownerName is invalid", 400);
+
+		const dataClasses = readStringArrayField(entry, "dataClasses", { maxItems: 30, maxLength: 80 });
+		if (dataClasses === null) return fail("dataClasses must be an array of at most 30 short strings", 400);
+		const capabilities = readStringArrayField(entry, "capabilities", { maxItems: 30, maxLength: 80 });
+		if (capabilities === null) return fail("capabilities must be an array of at most 30 short strings", 400);
+		const metadataJson = sanitizeMetadata(entry.metadata);
+		if (metadataJson === null) return fail("metadata must be a JSON object of at most 16 KB", 400);
+
+		normalized.push({
+			fingerprint,
+			name,
+			assetKind,
+			vendor: vendor ?? "",
+			environment,
+			discoverySource: discoverySource as DiscoveredAiAssetInput["discoverySource"],
+			ownerEmail,
+			ownerName,
+			dataClasses,
+			capabilities,
+			metadataJson
+		});
+	}
+
+	const existingRows = await Promise.all(normalized.map(item =>
+		env.DB.prepare(`SELECT ${ASSET_COLUMNS} FROM ai_assets WHERE organization_id = ? AND fingerprint = ?`)
+			.bind(collector.organization_id, item.fingerprint).first<AiAssetRow>()
+	));
+	const newCount = existingRows.filter(row => row === null).length;
+	if (newCount > 0) {
+		const blocked = await entitlementError(env, collector.organization_id, "assets", newCount);
+		if (blocked) return blocked;
+	}
+
+	const now = nowSeconds();
+	const statements = normalized.map((item, index) => {
+		const existing = existingRows[index];
+		if (!existing) {
+			return env.DB.prepare(
+				"INSERT INTO ai_assets (id, organization_id, fingerprint, name, asset_kind, vendor, environment, discovery_source, owner_email, owner_name, sanctioned, is_shadow, risk_score, risk_severity, data_classes_json, capabilities_json, metadata_json, state, first_seen_at, last_seen_at, created_by, created_at, updated_at) " +
+				"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 1, 0, 'none', ?, ?, ?, 'active', ?, ?, NULL, ?, ?)"
+			).bind(
+				crypto.randomUUID(), collector.organization_id, item.fingerprint, item.name, item.assetKind, item.vendor,
+				item.environment, item.discoverySource, item.ownerEmail, item.ownerName, stringifyArray(item.dataClasses),
+				stringifyArray(item.capabilities), item.metadataJson, now, now, now, now
+			);
+		}
+		return env.DB.prepare(
+			"UPDATE ai_assets SET name = ?, asset_kind = ?, vendor = ?, environment = ?, discovery_source = ?, " +
+			"owner_email = ?, owner_name = ?, is_shadow = ?, data_classes_json = ?, capabilities_json = ?, metadata_json = ?, last_seen_at = ?, updated_at = ? " +
+			"WHERE id = ? AND organization_id = ?"
+		).bind(
+			item.name, item.assetKind, item.vendor, item.environment, item.discoverySource,
+			item.ownerEmail ?? existing.owner_email, item.ownerName ?? existing.owner_name,
+			existing.sanctioned === 1 ? 0 : 1, stringifyArray(item.dataClasses), stringifyArray(item.capabilities),
+			item.metadataJson, now, now, existing.id, collector.organization_id
+		);
+	});
+
+	try {
+		await env.DB.batch(statements);
+	} catch (error) {
+		const message = error instanceof Error ? error.message : "";
+		if (message.includes("entitlement_limit_exceeded")) return fail("Enterprise plan asset limit reached", 402);
+		if (message.includes("contract_not_active")) return fail("The organization enterprise contract is not active", 403);
+		throw error;
+	}
+
+	const assets: ReturnType<typeof publicAiAsset>[] = [];
+	let assetsDiscovered = 0;
+	let assetsUpdated = 0;
+	let assetsUnchanged = 0;
+	for (let index = 0; index < normalized.length; index++) {
+		const item = normalized[index];
+		const previous = existingRows[index];
+		const asset = await env.DB.prepare(
+			`SELECT ${ASSET_COLUMNS} FROM ai_assets WHERE organization_id = ? AND fingerprint = ?`
+		).bind(collector.organization_id, item.fingerprint).first<AiAssetRow>();
+		if (!asset) throw new Error("Discovered AI asset could not be loaded after ingest");
+
+		const changedFields = previous
+			? ([
+				["name", previous.name, asset.name],
+				["assetKind", previous.asset_kind, asset.asset_kind],
+				["vendor", previous.vendor, asset.vendor],
+				["environment", previous.environment, asset.environment],
+				["discoverySource", previous.discovery_source, asset.discovery_source],
+				["ownerEmail", previous.owner_email, asset.owner_email],
+				["ownerName", previous.owner_name, asset.owner_name],
+				["dataClasses", previous.data_classes_json, asset.data_classes_json],
+				["capabilities", previous.capabilities_json, asset.capabilities_json],
+				["metadata", previous.metadata_json, asset.metadata_json]
+			] as Array<[string, unknown, unknown]>).filter(([, before, after]) => before !== after).map(([field]) => field)
+			: [];
+
+		if (!previous || changedFields.length > 0) {
+			await runAiAssetAssessment(env, collector.organization_id, asset, {
+				actorId: null,
+				mcpApproved: asset.asset_kind === "mcp_server" ? false : undefined,
+				now
+			});
+		}
+		const refreshed = changedFields.length > 0 || !previous
+			? await env.DB.prepare(`SELECT ${ASSET_COLUMNS} FROM ai_assets WHERE id = ? AND organization_id = ?`).bind(asset.id, collector.organization_id).first<AiAssetRow>()
+			: asset;
+		const output = refreshed ?? asset;
+		assets.push(publicAiAsset(output));
+
+		if (!previous) {
+			assetsDiscovered++;
+			await recordAuditEvent(env, collector.organization_id, null, "ai.asset_discovered", {
+				asset_id: asset.id,
+				collector_asset_id: collector.id,
+				asset_kind: asset.asset_kind,
+				discovery_source: asset.discovery_source,
+				sanctioned: false
+			});
+			await recordAuditEvent(env, collector.organization_id, null, "ai.shadow_ai_detected", {
+				asset_id: asset.id,
+				asset_kind: asset.asset_kind,
+				discovery_source: asset.discovery_source
+			});
+		} else if (changedFields.length > 0) {
+			assetsUpdated++;
+			await recordAuditEvent(env, collector.organization_id, null, "ai.asset_metadata_updated", {
+				asset_id: asset.id,
+				collector_asset_id: collector.id,
+				changed_fields: changedFields,
+				discovery_source: asset.discovery_source
+			});
+		} else {
+			assetsUnchanged++;
+		}
+	}
+
+	return json({
+		assetsDiscovered,
+		assetsUpdated,
+		assetsUnchanged,
+		assets
+	}, 201);
 }
 
 export async function listAiAssets(request: Request, env: Env, orgId: string): Promise<Response> {
