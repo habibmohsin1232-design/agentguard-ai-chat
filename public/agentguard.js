@@ -129,7 +129,7 @@ async function loadOrganizationData() {
 	byId("transfer-form").hidden = !isOwner;
 	byId("organization-delete-form").hidden = !isOwner;
 	byId("audit-list").replaceChildren();
-	const loads = [loadHistory(), loadOrganizationSettings(), loadMonitoring()];
+	const loads = [loadHistory(), loadOrganizationSettings(), loadMonitoring(), loadAiSecurity()];
 	if (canManage) loads.push(loadMembers(), loadInvitations(), loadAudit(), loadAuditArchives(), loadEnterpriseStatus(), loadContract(), loadApiKeys(), loadSso(), loadSaml(), loadScimTokens(), loadScimGroups(), loadSiem(), loadOutbox());
 	if (state.role !== "viewer") loads.push(loadChatHistory());
 	await Promise.allSettled(loads);
@@ -1234,6 +1234,460 @@ async function loadMonitoring() {
 	}
 }
 
+
+function aiList(value) {
+	return Array.isArray(value) ? value : [];
+}
+
+function aiCommaValues(value) {
+	return String(value || "").split(",").map(item => item.trim()).filter(Boolean).slice(0, 50);
+}
+
+function aiTime(value) {
+	const timestamp = Number(value);
+	return Number.isFinite(timestamp) && timestamp > 0 ? new Date(timestamp * 1000).toLocaleString() : "Not recorded";
+}
+
+function aiErrorText(error) {
+	return error && typeof error.message === "string" ? error.message : "Request failed.";
+}
+
+async function loadAiAssetDetail(assetId) {
+	const target = byId("ai-asset-detail");
+	try {
+		const result = await api("/api/orgs/" + encodeURIComponent(state.organizationId) + "/ai/assets/" + encodeURIComponent(assetId));
+		target.replaceChildren();
+		const asset = result.asset;
+		const card = node("article", "item");
+		card.append(
+			node("h3", "", "Asset details: " + asset.name),
+			node("p", "muted", asset.assetKind + " · " + asset.environment + " · " + asset.riskSeverity + " risk · score " + asset.riskScore),
+			node("p", "", "Vendor: " + (asset.vendor || "Not supplied")),
+			node("p", "", "Data classes: " + (asset.dataClasses || []).join(", ")),
+			node("p", "", "Capabilities: " + (asset.capabilities || []).join(", ")),
+			node("p", "muted", "Open incidents: " + result.openIncidents)
+		);
+		for (const finding of aiList(result.findings)) {
+			const findingCard = node("div", "item");
+			findingCard.append(
+				node("strong", "", finding.ruleId + " · " + finding.severity),
+				node("p", "", finding.title),
+				node("p", "muted", finding.evidence),
+				node("p", "", "Recommendation: " + finding.recommendation)
+			);
+			card.append(findingCard);
+		}
+		target.append(card);
+	} catch (error) {
+		target.replaceChildren(node("p", "notice error", aiErrorText(error)));
+	}
+}
+
+async function showAiIncidentForensics(incidentId) {
+	const target = byId("ai-incident-detail");
+	try {
+		const result = await api("/api/orgs/" + encodeURIComponent(state.organizationId) + "/ai/incidents/" + encodeURIComponent(incidentId) + "/forensics");
+		target.replaceChildren();
+		target.append(node("h3", "", "Incident forensic bundle"));
+		target.append(node("pre", "muted", JSON.stringify(result, null, 2)));
+	} catch (error) {
+		target.replaceChildren(node("p", "notice error", aiErrorText(error)));
+	}
+}
+
+async function loadAiSecurity() {
+	if (!state.organizationId) return;
+	const base = "/api/orgs/" + encodeURIComponent(state.organizationId) + "/ai/";
+	const canManage = state.role !== "viewer";
+	const canEnforce = state.role === "owner" || state.role === "admin";
+	for (const id of ["ai-asset-form", "ai-mcp-form", "ai-policy-form"]) byId(id).hidden = !canManage;
+
+	const targets = [
+		["ai-security-status", base + "status"],
+		["ai-security-assets", base + "assets?limit=100"],
+		["ai-security-shadow", base + "shadow"],
+		["ai-security-findings", base + "findings?status=open"],
+		["ai-security-mcp", base + "mcp"],
+		["ai-security-policies", base + "policies"],
+		["ai-security-incidents", base + "incidents?active=true&limit=100"],
+		["ai-security-inspections", base + "inspections?limit=30"],
+		["ai-security-traces", base + "traces?limit=30"],
+		["ai-security-approvals", base + "approvals?status=pending"],
+		["ai-security-gateway", base + "gateway"]
+	];
+	const loaded = {};
+	await Promise.all(targets.map(async item => {
+		try {
+			loaded[item[0]] = await api(item[1]);
+		} catch (error) {
+			loaded[item[0]] = { loadError: aiErrorText(error) };
+		}
+	}));
+
+	const summary = byId("ai-security-summary");
+	summary.replaceChildren();
+	const status = loaded["ai-security-status"];
+	if (status && !status.loadError) {
+		const s = status;
+		const stats = [
+			"AI assets: " + s.assets.total + " (" + s.assets.shadow + " shadow)",
+			"High-risk assets: " + s.assets.highRisk,
+			"Open findings: " + s.findings.open + " (" + s.findings.high + " high)",
+			"Active incidents: " + s.incidents.active + " (" + s.incidents.high + " high)",
+			"Inspections, 24h: " + s.inspections24h.total + " (" + s.inspections24h.flagged + " flagged)",
+			"MCP pending: " + s.mcpServers.pendingApproval,
+			"Pending approvals: " + s.pendingApprovals,
+			"Gateway mode: " + s.gateway.mode + (s.gateway.allowBlocking ? " · blocking authorized" : " · advisory only"),
+			"Overall severity: " + s.overallSeverity
+		];
+		for (const stat of stats) summary.append(node("span", "status-pill", stat));
+	} else {
+		summary.append(node("p", "notice error", status?.loadError || "AI security status unavailable."));
+	}
+
+	const assetsTarget = byId("ai-asset-list");
+	const assetsData = loaded["ai-security-assets"];
+	assetsTarget.replaceChildren();
+	if (assetsData.loadError) assetsTarget.append(node("p", "notice error", assetsData.loadError));
+	else if (!aiList(assetsData.assets).length) assetsTarget.append(node("p", "muted", "No AI inventory assets registered."));
+	for (const asset of aiList(assetsData.assets)) {
+		const card = node("article", "item");
+		card.append(
+			node("h3", "", asset.name + " · " + asset.riskSeverity + " · " + asset.riskScore + "/100"),
+			node("p", "muted", asset.assetKind.replaceAll("_", " ") + " · " + asset.environment + " · " + (asset.sanctioned ? "organization-approved" : "shadow / unapproved") + " · " + asset.state),
+			node("p", "", "Vendor: " + (asset.vendor || "Not supplied") + " · Source: " + asset.discoverySource),
+			node("p", "muted", "Data classes: " + (asset.dataClasses || []).join(", ") + " · Capabilities: " + (asset.capabilities || []).join(", ")),
+			node("p", "muted", "Last seen: " + aiTime(asset.lastSeenAt))
+		);
+		const actions = node("div", "row");
+		const details = node("button", "secondary", "View findings");
+		details.type = "button";
+		details.addEventListener("click", () => loadAiAssetDetail(asset.id));
+		actions.append(details);
+		if (canManage) {
+			const assess = node("button", "secondary", "Reassess posture");
+			assess.type = "button";
+			assess.addEventListener("click", async () => {
+				try {
+					const result = await api(base + "assets/" + encodeURIComponent(asset.id) + "/assess", "POST", {});
+					setNotice("ai-security-message", "Assessment completed: " + result.riskSeverity + " risk, " + result.openFindings + " open finding(s).", "success");
+					await loadAiSecurity();
+					await loadAiAssetDetail(asset.id);
+				} catch (error) {
+					setNotice("ai-security-message", aiErrorText(error) + " Verify your identity in Account security when step-up is required.", "error");
+				}
+			});
+			const approve = node("button", "secondary", asset.sanctioned ? "Mark as unapproved" : "Approve asset");
+			approve.type = "button";
+			approve.addEventListener("click", async () => {
+				const next = !asset.sanctioned;
+				if (!window.confirm((next ? "Approve " : "Mark as unapproved ") + asset.name + "?")) return;
+				try {
+					await api(base + "assets/" + encodeURIComponent(asset.id), "PATCH", { sanctioned: next });
+					setNotice("ai-security-message", next ? "Asset approved." : "Asset marked as unapproved.", "success");
+					await loadAiSecurity();
+				} catch (error) {
+					setNotice("ai-security-message", aiErrorText(error) + " Verify your identity in Account security when step-up is required.", "error");
+				}
+			});
+			actions.append(assess, approve);
+			const remove = node("button", "danger", "Delete asset");
+			remove.type = "button";
+			remove.addEventListener("click", async () => {
+				if (!window.confirm("Delete this AI inventory asset and its related findings?")) return;
+				try {
+					await api(base + "assets/" + encodeURIComponent(asset.id), "DELETE", { confirm: true });
+					setNotice("ai-security-message", "AI asset deleted.", "success");
+					byId("ai-asset-detail").replaceChildren();
+					await loadAiSecurity();
+				} catch (error) {
+					setNotice("ai-security-message", aiErrorText(error), "error");
+				}
+			});
+			actions.append(remove);
+		}
+		card.append(actions);
+		assetsTarget.append(card);
+	}
+
+	const shadow = loaded["ai-security-shadow"];
+	if (!shadow.loadError) {
+		const shadowText = "Inventory total: " + shadow.total + " · Shadow AI: " + shadow.shadowTotal + " · High-risk shadow AI: " + shadow.shadowHighRisk;
+		summary.append(node("p", "muted", shadowText));
+	}
+
+	const findingsTarget = byId("ai-findings-list");
+	const findingsData = loaded["ai-security-findings"];
+	findingsTarget.replaceChildren();
+	if (findingsData.loadError) findingsTarget.append(node("p", "notice error", findingsData.loadError));
+	else if (!aiList(findingsData.findings).length) findingsTarget.append(node("p", "muted", "No open AI security findings."));
+	for (const finding of aiList(findingsData.findings)) {
+		const card = node("article", "item");
+		card.append(node("h3", "", finding.title + " · " + finding.severity), node("p", "muted", finding.ruleId + " · " + finding.category), node("p", "", finding.evidence), node("p", "", "Recommendation: " + finding.recommendation));
+		findingsTarget.append(card);
+	}
+
+	const mcpTarget = byId("ai-mcp-list");
+	const mcpData = loaded["ai-security-mcp"];
+	mcpTarget.replaceChildren();
+	if (mcpData.loadError) mcpTarget.append(node("p", "notice error", mcpData.loadError));
+	else if (!aiList(mcpData.mcpServers).length) mcpTarget.append(node("p", "muted", "No MCP servers registered."));
+	for (const server of aiList(mcpData.mcpServers)) {
+		const card = node("article", "item");
+		card.append(
+			node("h3", "", server.name + " · " + server.approvalStatus),
+			node("p", "muted", server.transport + " · " + server.endpoint + " · risk " + server.riskScore),
+			node("p", "", "Authentication required: " + (server.authRequired ? "yes" : "no")),
+			node("p", "muted", "Declared tools: " + (server.tools || []).join(", ") + " · Approved tools: " + (server.approvedTools || []).join(", ")),
+			node("p", "muted", "Data classes: " + (server.dataClasses || []).join(", "))
+		);
+		if (canManage) {
+			const action = node("button", "secondary", server.approvalStatus === "approved" ? "Revoke approval" : "Approve declared tools");
+			action.type = "button";
+			action.addEventListener("click", async () => {
+				const next = server.approvalStatus === "approved" ? "revoked" : "approved";
+				if (!window.confirm((next === "approved" ? "Approve" : "Revoke") + " this MCP server?")) return;
+				try {
+					await api(base + "mcp/" + encodeURIComponent(server.id), "PATCH", {
+						approvalStatus: next,
+						approvedTools: next === "approved" ? server.tools : []
+					});
+					setNotice("ai-security-message", "MCP approval status updated.", "success");
+					await loadAiSecurity();
+				} catch (error) {
+					setNotice("ai-security-message", aiErrorText(error) + " Verify your identity when step-up is required.", "error");
+				}
+			});
+			card.append(action);
+		}
+		mcpTarget.append(card);
+	}
+
+	const policyTarget = byId("ai-policy-list");
+	const policyData = loaded["ai-security-policies"];
+	policyTarget.replaceChildren();
+	if (policyData.loadError) policyTarget.append(node("p", "notice error", policyData.loadError));
+	else if (!aiList(policyData.policies).length) policyTarget.append(node("p", "muted", "No AI policies configured."));
+	for (const policy of aiList(policyData.policies)) {
+		const card = node("article", "item");
+		card.append(node("h3", "", policy.name + " · " + (policy.enabled ? "enabled" : "disabled")), node("p", "muted", policy.policyType + " · " + policy.enforcementMode + " · " + policy.severity), node("p", "", policy.description || "No description."));
+		if (canManage) {
+			const actions = node("div", "row");
+			const toggle = node("button", "secondary", policy.enabled ? "Disable policy" : "Enable policy");
+			toggle.type = "button";
+			toggle.addEventListener("click", async () => {
+				try {
+					await api(base + "policies/" + encodeURIComponent(policy.id), "PATCH", { enabled: !policy.enabled });
+					setNotice("ai-security-message", "Policy status updated.", "success");
+					await loadAiSecurity();
+				} catch (error) {
+					setNotice("ai-security-message", aiErrorText(error), "error");
+				}
+			});
+			const remove = node("button", "danger", "Delete policy");
+			remove.type = "button";
+			remove.addEventListener("click", async () => {
+				if (!window.confirm("Delete this AI policy?")) return;
+				try {
+					await api(base + "policies/" + encodeURIComponent(policy.id), "DELETE", { confirm: true });
+					setNotice("ai-security-message", "Policy deleted.", "success");
+					await loadAiSecurity();
+				} catch (error) {
+					setNotice("ai-security-message", aiErrorText(error), "error");
+				}
+			});
+			actions.append(toggle, remove);
+			card.append(actions);
+		}
+		policyTarget.append(card);
+	}
+
+	const incidentTarget = byId("ai-incidents-list");
+	const incidentData = loaded["ai-security-incidents"];
+	incidentTarget.replaceChildren();
+	if (incidentData.loadError) incidentTarget.append(node("p", "notice error", incidentData.loadError));
+	else if (!aiList(incidentData.incidents).length) incidentTarget.append(node("p", "muted", "No active AI security incidents."));
+	for (const incident of aiList(incidentData.incidents)) {
+		const card = node("article", "item");
+		card.append(node("h3", "", incident.title + " · " + incident.severity + " · " + incident.status), node("p", "muted", incident.category + " · risk " + incident.riskScore + " · occurrences " + incident.occurrenceCount), node("p", "", incident.description), node("p", "muted", "First seen: " + aiTime(incident.firstSeenAt) + " · Last seen: " + aiTime(incident.lastSeenAt)));
+		const actions = node("div", "row");
+		const forensics = node("button", "secondary", "View forensic bundle");
+		forensics.type = "button";
+		forensics.addEventListener("click", () => showAiIncidentForensics(incident.id));
+		actions.append(forensics);
+		if (canManage) {
+			const investigate = node("button", "secondary", "Add investigation note");
+			investigate.type = "button";
+			investigate.addEventListener("click", async () => {
+				const note = window.prompt("Add a note to the incident timeline:");
+				if (note === null) return;
+				if (!note.trim()) {
+					setNotice("ai-security-message", "Enter an investigation note.", "error");
+					return;
+				}
+				try {
+					await api(base + "incidents/" + encodeURIComponent(incident.id) + "/investigate", "POST", { note: note.trim().slice(0, 1000) });
+					setNotice("ai-security-message", "Investigation note saved.", "success");
+					await loadAiSecurity();
+				} catch (error) {
+					setNotice("ai-security-message", aiErrorText(error) + " Verify your identity when step-up is required.", "error");
+				}
+			});
+			actions.append(investigate);
+		}
+		card.append(actions);
+		incidentTarget.append(card);
+	}
+
+	const inspectionTarget = byId("ai-inspections-list");
+	const inspectionData = loaded["ai-security-inspections"];
+	inspectionTarget.replaceChildren();
+	if (inspectionData.loadError) inspectionTarget.append(node("p", "notice error", inspectionData.loadError));
+	else if (!aiList(inspectionData.inspections).length) inspectionTarget.append(node("p", "muted", "No runtime inspections received."));
+	for (const inspection of aiList(inspectionData.inspections)) {
+		const card = node("article", "item");
+		card.append(node("h3", "", inspection.direction + " · " + inspection.severity + " · " + inspection.riskScore + "/100"), node("p", "muted", (inspection.detectedCategories || []).join(", ") + " · policy: " + inspection.policyDecision + " · " + aiTime(inspection.createdAt)), node("p", "", inspection.redactedExcerpt || "No excerpt."));
+		inspectionTarget.append(card);
+	}
+
+	const traceTarget = byId("ai-traces-list");
+	const traceData = loaded["ai-security-traces"];
+	traceTarget.replaceChildren();
+	if (traceData.loadError) traceTarget.append(node("p", "notice error", traceData.loadError));
+	else if (!aiList(traceData.traces).length) traceTarget.append(node("p", "muted", "No workflow traces received."));
+	for (const trace of aiList(traceData.traces)) {
+		const card = node("article", "item");
+		card.append(node("h3", "", trace.intentAlignment + " · " + trace.riskSeverity), node("p", "muted", trace.intent), node("p", "", "Steps: " + trace.stepCount + " · tool calls: " + trace.toolCallCount + " · " + aiTime(trace.startedAt)));
+		const detail = node("button", "secondary", "View trace steps");
+		detail.type = "button";
+		detail.addEventListener("click", async () => {
+			try {
+				const result = await api(base + "traces/" + encodeURIComponent(trace.id));
+				const detailCard = node("pre", "muted", JSON.stringify(result.trace, null, 2));
+				card.append(detailCard);
+				detail.disabled = true;
+			} catch (error) {
+				setNotice("ai-security-message", aiErrorText(error), "error");
+			}
+		});
+		card.append(detail);
+		traceTarget.append(card);
+	}
+
+	const approvalsTarget = byId("ai-approvals-list");
+	const approvalData = loaded["ai-security-approvals"];
+	approvalsTarget.replaceChildren();
+	if (approvalData.loadError) approvalsTarget.append(node("p", "notice error", approvalData.loadError));
+	else if (!aiList(approvalData.approvals).length) approvalsTarget.append(node("p", "muted", "No pending human approvals."));
+	for (const approval of aiList(approvalData.approvals)) {
+		const card = node("article", "item");
+		card.append(node("h3", "", approval.action + " · " + approval.targetType), node("p", "muted", approval.reason || "No reason supplied."), node("p", "", "Target: " + approval.targetId + " · requested " + aiTime(approval.requestedAt)));
+		if (canEnforce) {
+			const actions = node("div", "row");
+			for (const decision of ["approved", "denied"]) {
+				const button = node("button", decision === "approved" ? "secondary" : "danger", decision === "approved" ? "Approve request" : "Deny request");
+				button.type = "button";
+				button.addEventListener("click", async () => {
+					const note = window.prompt("Decision note (required for audit context):");
+					if (note === null) return;
+					try {
+						await api(base + "approvals/" + encodeURIComponent(approval.id) + "/decide", "POST", { decision, note: note.trim().slice(0, 1000) });
+						setNotice("ai-security-message", "Approval decision recorded: " + decision + ".", "success");
+						await loadAiSecurity();
+					} catch (error) {
+						setNotice("ai-security-message", aiErrorText(error) + " Verify your identity when step-up is required.", "error");
+					}
+				});
+				actions.append(button);
+			}
+			card.append(actions);
+		}
+		approvalsTarget.append(card);
+	}
+
+	const gatewayTarget = byId("ai-gateway-status");
+	const gatewayData = loaded["ai-security-gateway"];
+	gatewayTarget.replaceChildren();
+	if (gatewayData.loadError) gatewayTarget.append(node("p", "notice error", gatewayData.loadError));
+	else {
+		gatewayTarget.append(
+			node("p", "status-pill", "Mode: " + gatewayData.gateway.mode),
+			node("p", "muted", "MCP deny by default: " + gatewayData.gateway.mcpDenyByDefault + " · MCP authentication required: " + gatewayData.gateway.requireMcpAuth),
+			node("p", "muted", "Blocking authorized: " + gatewayData.gateway.allowBlocking),
+			node("p", "muted", gatewayData.boundary.note)
+		);
+	}
+}
+
+async function createAiAssetFromForm(event) {
+	event.preventDefault();
+	const form = event.currentTarget;
+	const values = new FormData(form);
+	const ownerEmail = String(values.get("ownerEmail") || "").trim();
+	try {
+		await api("/api/orgs/" + encodeURIComponent(state.organizationId) + "/ai/assets", "POST", {
+			name: values.get("name"),
+			assetKind: values.get("assetKind"),
+			environment: values.get("environment"),
+			vendor: values.get("vendor") || "",
+			ownerEmail: ownerEmail || null,
+			discoverySource: "manual",
+			sanctioned: values.get("sanctioned") === "on",
+			dataClasses: aiCommaValues(values.get("dataClasses")),
+			capabilities: aiCommaValues(values.get("capabilities"))
+		});
+		form.reset();
+		byId("ai-mcp-form").elements.authRequired.checked = true;
+		setNotice("ai-security-message", "AI asset registered and initial posture assessment completed.", "success");
+		await loadAiSecurity();
+	} catch (error) {
+		setNotice("ai-security-message", aiErrorText(error) + " Verify your identity in Account security when step-up is required.", "error");
+	}
+}
+
+async function createAiMcpFromForm(event) {
+	event.preventDefault();
+	const form = event.currentTarget;
+	const values = new FormData(form);
+	try {
+		await api("/api/orgs/" + encodeURIComponent(state.organizationId) + "/ai/mcp", "POST", {
+			name: values.get("name"),
+			endpoint: values.get("endpoint"),
+			transport: values.get("transport"),
+			authRequired: values.get("authRequired") === "on",
+			tools: aiCommaValues(values.get("tools")),
+			dataClasses: aiCommaValues(values.get("dataClasses"))
+		});
+		form.reset();
+		form.elements.authRequired.checked = true;
+		setNotice("ai-security-message", "MCP server registered with pending approval.", "success");
+		await loadAiSecurity();
+	} catch (error) {
+		setNotice("ai-security-message", aiErrorText(error) + " Verify your identity in Account security when step-up is required.", "error");
+	}
+}
+
+async function createAiPolicyFromForm(event) {
+	event.preventDefault();
+	const form = event.currentTarget;
+	const values = new FormData(form);
+	try {
+		await api("/api/orgs/" + encodeURIComponent(state.organizationId) + "/ai/policies", "POST", {
+			name: values.get("name"),
+			policyType: values.get("policyType"),
+			enforcementMode: values.get("enforcementMode"),
+			severity: values.get("severity"),
+			description: values.get("description") || "",
+			enabled: true
+		});
+		form.reset();
+		setNotice("ai-security-message", "AI policy created.", "success");
+		await loadAiSecurity();
+	} catch (error) {
+		setNotice("ai-security-message", aiErrorText(error) + " Verify your identity in Account security when step-up is required.", "error");
+	}
+}
+
 async function bootstrap() {
 	byId("auth-mode").addEventListener("click", () => setAuthMode(state.mode === "login" ? "register" : "login"));
 	byId("forgot-link").addEventListener("click", () => showCard("forgot-card"));
@@ -1583,6 +2037,11 @@ async function bootstrap() {
 			await loadEnterpriseStatus();
 		} catch (error) { setNotice("siem-message", error.message, "error"); }
 	});
+	
+	byId("ai-security-refresh").addEventListener("click", () => loadAiSecurity());
+	byId("ai-asset-form").addEventListener("submit", createAiAssetFromForm);
+	byId("ai-mcp-form").addEventListener("submit", createAiMcpFromForm);
+	byId("ai-policy-form").addEventListener("submit", createAiPolicyFromForm);
 	byId("monitoring-refresh").addEventListener("click", () => loadMonitoring());
 	byId("monitoring-config-form").addEventListener("submit", async event => {
 		event.preventDefault();
