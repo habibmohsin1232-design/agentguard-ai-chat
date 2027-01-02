@@ -1442,7 +1442,7 @@ async function loadAiSecurity() {
 			node("p", "muted", "Declared tools: " + (server.tools || []).join(", ") + " · Approved tools: " + (server.approvedTools || []).join(", ")),
 			node("p", "muted", "Data classes: " + (server.dataClasses || []).join(", "))
 		);
-		if (canManage) {
+		if (canEnforce) {
 			const action = node("button", "secondary", server.approvalStatus === "approved" ? "Revoke approval" : "Approve declared tools");
 			action.type = "button";
 			action.addEventListener("click", async () => {
