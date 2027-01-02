@@ -1680,12 +1680,13 @@ async function createAiApprovalRequestFromForm(event) {
 	}
 	const reason = String(values.get("reason") || "").trim();
 	try {
-		await api("/api/orgs/" + encodeURIComponent(state.organizationId) + "/ai/approvals", "POST", {
+		const payload = {
 			action: values.get("action"),
 			targetType: values.get("targetType"),
-			targetId,
-			reason
-		});
+			targetId
+		};
+		if (reason) payload.reason = reason;
+		await api("/api/orgs/" + encodeURIComponent(state.organizationId) + "/ai/approvals", "POST", payload);
 		form.reset();
 		setNotice("ai-approval-request-message", "Human approval request recorded. No customer action was executed.", "success");
 		await loadAiSecurity();
