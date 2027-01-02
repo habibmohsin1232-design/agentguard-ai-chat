@@ -600,3 +600,93 @@ describe("Machine ingestion of AI traces", () => {
 		}
 	});
 });
+
+describe("AI security evidence retention", () => {
+	it("purges old evidence but preserves active incidents, assets, policies and pending approvals", async () => {
+		const { test, owner, org, ownerSession } = await setup();
+		try {
+			const now = 1_900_000_000;
+			const old = now - 40 * 86400;
+			const retention = await handlePlatformRequest(apiRequest(`/api/orgs/${org.id}`, {
+				method: "PATCH",
+				session: ownerSession,
+				body: { aiSecurityRetentionDays: 30 }
+			}), test.env, test.ctx as never);
+			expect(retention.status).toBe(200);
+
+			test.db.execute(
+				"INSERT INTO ai_assets (id, organization_id, fingerprint, name, asset_kind, first_seen_at, last_seen_at, created_at, updated_at) VALUES (?, ?, ?, ?, 'ai_agent', ?, ?, ?, ?)",
+				"retention-ai-asset", org.id, "retention-fingerprint", "Retention Agent", old, now, old, now
+			);
+			test.db.execute(
+				"INSERT INTO ai_security_findings (id, organization_id, asset_id, rule_id, category, title, severity, status, first_seen_at, last_seen_at, created_at, updated_at) VALUES (?, ?, ?, ?, 'posture', ?, 'low', ?, ?, ?, ?, ?)",
+				"retention-resolved-finding", org.id, "retention-ai-asset", "old-rule", "Old resolved finding", "resolved", old, old, old, old
+			);
+			test.db.execute(
+				"INSERT INTO ai_security_findings (id, organization_id, asset_id, rule_id, category, title, severity, status, first_seen_at, last_seen_at, created_at, updated_at) VALUES (?, ?, ?, ?, 'posture', ?, 'low', ?, ?, ?, ?, ?)",
+				"retention-open-finding", org.id, "retention-ai-asset", "active-rule", "Open finding", "open", old, now, old, now
+			);
+			test.db.execute(
+				"INSERT INTO ai_traces (id, organization_id, trace_ref, actor_type, intent, status, step_count, tool_call_count, risk_score, risk_severity, intent_alignment, started_at, ended_at, summary, metadata_json, created_at) VALUES (?, ?, ?, 'agent', '', 'completed', 1, 0, 0, 'none', 'unknown', ?, ?, '', '{}', ?)",
+				"retention-old-trace", org.id, "retention-trace-old", old, old, old
+			);
+			test.db.execute(
+				"INSERT INTO ai_trace_steps (id, organization_id, trace_id, step_index, step_type, name, occurred_at) VALUES (?, ?, ?, 0, 'request', 'Old step', ?)",
+				"retention-old-step", org.id, "retention-old-trace", old
+			);
+			for (const [id, key, createdAt] of [
+				["retention-old-inspection", "retention-inspection-old", old],
+				["retention-new-inspection", "retention-inspection-new", now]
+			]) {
+				test.db.execute(
+					"INSERT INTO ai_inspections (id, organization_id, idempotency_key, direction, content_type, byte_size, severity, risk_score, policy_decision, source, created_at) VALUES (?, ?, ?, 'prompt', 'text', 1, 'none', 0, 'recorded', 'test', ?)",
+					id, org.id, key, createdAt
+				);
+			}
+			test.db.execute(
+				"INSERT INTO ai_policies (id, organization_id, name, policy_type, enabled, enforcement_mode, severity, rules_json, created_at, updated_at) VALUES (?, ?, ?, 'custom', 1, 'monitor', 'low', '{}', ?, ?)",
+				"retention-policy", org.id, "Keep policy", old, old
+			);
+			test.db.execute(
+				"INSERT INTO ai_incidents (id, organization_id, dedupe_key, title, category, severity, status, risk_score, first_seen_at, last_seen_at, occurrence_count, created_at, updated_at) VALUES (?, ?, ?, ?, 'other', 'low', 'resolved', 10, ?, ?, 1, ?, ?)",
+				"retention-closed-incident", org.id, "old-resolved", "Old resolved incident", old, old, old, old
+			);
+			test.db.execute(
+				"INSERT INTO ai_incident_history (id, organization_id, incident_id, action, note, created_at) VALUES (?, ?, ?, 'resolved', 'old history', ?)",
+				"retention-incident-history", org.id, "retention-closed-incident", old
+			);
+			test.db.execute(
+				"INSERT INTO ai_incidents (id, organization_id, dedupe_key, title, category, severity, status, risk_score, first_seen_at, last_seen_at, occurrence_count, created_at, updated_at) VALUES (?, ?, ?, ?, 'other', 'low', 'open', 10, ?, ?, 1, ?, ?)",
+				"retention-active-incident", org.id, "keep-active", "Active incident", now, now, now, now
+			);
+			test.db.execute(
+				"INSERT INTO ai_enforcement_approvals (id, organization_id, action, target_type, target_id, reason, status, requested_at, decided_at, decision_note, created_at, updated_at) VALUES (?, ?, 'block', 'asset', 'retention-ai-asset', '', 'approved', ?, ?, '', ?, ?)",
+				"retention-old-approval", org.id, old, old, old, old
+			);
+			test.db.execute(
+				"INSERT INTO ai_enforcement_approvals (id, organization_id, action, target_type, target_id, reason, status, requested_at, decision_note, created_at, updated_at) VALUES (?, ?, 'block', 'asset', 'retention-ai-asset', '', 'pending', ?, '', ?, ?)",
+				"retention-pending-approval", org.id, now, now, now
+			);
+
+			const result = await runScheduledAiSecurity(test.env, now);
+			expect(result.ran).toBe(true);
+			expect(result.inspectionsRemoved).toBe(1);
+			expect(result.tracesRemoved).toBe(1);
+			expect(result.resolvedFindingsRemoved).toBe(1);
+			expect(result.closedIncidentsRemoved).toBe(1);
+			expect(result.decidedApprovalsRemoved).toBe(1);
+			expect(test.db.query("SELECT id FROM ai_inspections WHERE id = 'retention-old-inspection'")).toHaveLength(0);
+			expect(test.db.query("SELECT id FROM ai_inspections WHERE id = 'retention-new-inspection'")).toHaveLength(1);
+			expect(test.db.query("SELECT id FROM ai_trace_steps WHERE id = 'retention-old-step'")).toHaveLength(0);
+			expect(test.db.query("SELECT id FROM ai_security_findings WHERE id = 'retention-open-finding'")).toHaveLength(1);
+			expect(test.db.query("SELECT id FROM ai_incidents WHERE id = 'retention-active-incident'")).toHaveLength(1);
+			expect(test.db.query("SELECT id FROM ai_incident_history WHERE id = 'retention-incident-history'")).toHaveLength(0);
+			expect(test.db.query("SELECT id FROM ai_assets WHERE id = 'retention-ai-asset'")).toHaveLength(1);
+			expect(test.db.query("SELECT id FROM ai_policies WHERE id = 'retention-policy'")).toHaveLength(1);
+			expect(test.db.query("SELECT id FROM ai_enforcement_approvals WHERE id = 'retention-pending-approval'")).toHaveLength(1);
+			expect(test.db.query("SELECT id FROM audit_logs WHERE organization_id = ? AND event_type = 'ai.scheduled_retention_purged'", org.id)).toHaveLength(1);
+		} finally {
+			test.cleanup();
+		}
+	});
+});
