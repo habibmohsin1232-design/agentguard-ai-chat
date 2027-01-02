@@ -91,7 +91,7 @@ describe("enterprise contracts, entitlements, and usage metering", () => {
       expect((await call(adminSession, org.id, "DELETE", { confirm: true })).status).toBe(403);
       expect((await call(otherSession, org.id, "GET")).status).toBe(404);
       expect((await call(otherSession, org.id, "PUT", validContract)).status).toBe(404);
-      expect((await call(otherSession, otherOrg.id, "DELETE", { confirm: true })).status).toBe(404);
+      expect((await call(otherSession, otherOrg.id, "DELETE", { confirm: true })).status).toBe(403);
 
       expect((await platformContractCall(test, org.id, "PUT", validContract, "")).status).toBe(403);
       expect((await platformContractCall(test, org.id, "PUT", validContract, `agp_${"b".repeat(64)}`)).status).toBe(403);
