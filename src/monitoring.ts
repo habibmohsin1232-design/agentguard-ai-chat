@@ -223,51 +223,58 @@ export async function runScheduledMonitoring(env: Env, now = nowSeconds()): Prom
 	};
 	try {
 		const cutoff = now - STALE_ASSET_SECONDS;
-		const organizations = await env.DB.prepare("SELECT id FROM organizations ORDER BY id").bind().all<{ id: string }>();
-		for (const organization of organizations.results) {
-			try {
-				const checked = await env.DB.prepare(
-					"SELECT COUNT(*) AS count FROM monitoring_assets WHERE organization_id = ? AND state = 'active'"
-				).bind(organization.id).first<{ count: number }>();
-				const assetsChecked = Number(checked?.count ?? 0);
-				result.assetsChecked += assetsChecked;
-				const updated = await env.DB.prepare(
-					"UPDATE monitoring_assets SET security_status = 'unknown', last_outcome = NULL, updated_at = ? " +
-					"WHERE organization_id = ? AND state = 'active' AND security_status != 'unknown' " +
-					"AND (last_seen_at IS NULL OR last_seen_at < ?)"
-				).bind(now, organization.id, cutoff).run();
-				const markedUnknown = updated.meta.changes ?? 0;
-				result.assetsMarkedUnknown += markedUnknown;
-				await recordAuditEvent(env, organization.id, null, "monitoring.scheduled_check_completed", {
-					bucket_start: bucketStart,
-					assets_checked: assetsChecked,
-					assets_marked_unknown: markedUnknown,
-					stale_after_seconds: STALE_ASSET_SECONDS
-				}, {
-					createdAt: now,
-					queueOutbox: false,
-					eventId: `monitoring-scheduled:${organization.id}:${bucketStart}:completed`,
-					idempotent: true
-				});
-			} catch (error) {
-				result.failedOrganizations += 1;
-				console.error(JSON.stringify({
-					event: "monitoring_scheduled_check_failed",
-					bucketStart,
-					errorName: error instanceof Error ? error.name : "UnknownError"
-				}));
+		let lastOrganizationId = "";
+		while (true) {
+			const page = await env.DB.prepare(
+				"SELECT id FROM organizations WHERE id > ? ORDER BY id LIMIT 100"
+			).bind(lastOrganizationId).all<{ id: string }>();
+			if (page.results.length === 0) break;
+			for (const organization of page.results) {
+				lastOrganizationId = organization.id;
 				try {
-					await recordAuditEvent(env, organization.id, null, "monitoring.scheduled_check_failed", {
+					const checked = await env.DB.prepare(
+						"SELECT COUNT(*) AS count FROM monitoring_assets WHERE organization_id = ? AND state = 'active'"
+					).bind(organization.id).first<{ count: number }>();
+					const assetsChecked = Number(checked?.count ?? 0);
+					result.assetsChecked += assetsChecked;
+					const updated = await env.DB.prepare(
+						"UPDATE monitoring_assets SET security_status = 'unknown', last_outcome = NULL, updated_at = ? " +
+						"WHERE organization_id = ? AND state = 'active' AND security_status != 'unknown' " +
+						"AND (last_seen_at IS NULL OR last_seen_at < ?)"
+					).bind(now, organization.id, cutoff).run();
+					const markedUnknown = updated.meta.changes ?? 0;
+					result.assetsMarkedUnknown += markedUnknown;
+					await recordAuditEvent(env, organization.id, null, "monitoring.scheduled_check_completed", {
 						bucket_start: bucketStart,
-						error_name: error instanceof Error ? error.name : "UnknownError"
+						assets_checked: assetsChecked,
+						assets_marked_unknown: markedUnknown,
+						stale_after_seconds: STALE_ASSET_SECONDS
 					}, {
 						createdAt: now,
 						queueOutbox: false,
-						eventId: `monitoring-scheduled:${organization.id}:${bucketStart}:failed`,
+						eventId: `monitoring-scheduled:${organization.id}:${bucketStart}:completed`,
 						idempotent: true
 					});
-				} catch {
-					// The database may be unavailable; the structured log above is the fallback.
+				} catch (error) {
+					result.failedOrganizations += 1;
+					console.error(JSON.stringify({
+						event: "monitoring_scheduled_check_failed",
+						bucketStart,
+						errorName: error instanceof Error ? error.name : "UnknownError"
+					}));
+					try {
+						await recordAuditEvent(env, organization.id, null, "monitoring.scheduled_check_failed", {
+							bucket_start: bucketStart,
+							error_name: error instanceof Error ? error.name : "UnknownError"
+						}, {
+							createdAt: now,
+							queueOutbox: false,
+							eventId: `monitoring-scheduled:${organization.id}:${bucketStart}:failed`,
+							idempotent: true
+						});
+					} catch {
+						// The database may be unavailable; the structured log above is the fallback.
+					}
 				}
 			}
 		}
