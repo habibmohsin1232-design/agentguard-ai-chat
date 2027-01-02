@@ -219,12 +219,12 @@ describe("Collector-driven AI asset discovery", () => {
 			expect((await otherList.json() as { assets: unknown[] }).assets).toHaveLength(0);
 
 			const repeated = await handlePlatformRequest(apiRequest("/api/ai/discovery/ingest", {
-				body: { assets: [{ ...payload.assets[0], name: "Customer Support Agent v2", metadata: { provider: "example" } }] },
+				body: { assets: [{ fingerprint: "endpoint:customer-support-agent-01", name: "Customer Support Agent v2", assetKind: "ai_agent" }] },
 				headers: { Authorization: `Bearer ${collector.ingestToken}`, "cf-connecting-ip": "203.0.113.40" },
 				origin: false
 			}), test.env, test.ctx as never);
 			expect(repeated.status).toBe(201);
-			const repeatedBody = await repeated.json() as { assetsDiscovered: number; assetsUpdated: number; assets: Array<{ id: string; name: string; sanctioned: boolean; isShadow: boolean }> };
+			const repeatedBody = await repeated.json() as { assetsDiscovered: number; assetsUpdated: number; assets: Array<{ id: string; name: string; sanctioned: boolean; isShadow: boolean; vendor: string; environment: string; discoverySource: string; dataClasses: string[]; capabilities: string[]; metadata: Record<string, unknown> }> };
 			expect(repeatedBody.assetsDiscovered).toBe(0);
 			expect(repeatedBody.assetsUpdated).toBe(1);
 			expect(repeatedBody.assets).toHaveLength(1);
@@ -232,6 +232,12 @@ describe("Collector-driven AI asset discovery", () => {
 			expect(repeatedBody.assets[0].name).toBe("Customer Support Agent v2");
 			expect(repeatedBody.assets[0].sanctioned).toBe(false);
 			expect(repeatedBody.assets[0].isShadow).toBe(true);
+			expect(repeatedBody.assets[0].vendor).toBe("Example AI");
+			expect(repeatedBody.assets[0].environment).toBe("production");
+			expect(repeatedBody.assets[0].discoverySource).toBe("collector");
+			expect(repeatedBody.assets[0].dataClasses).toEqual(["credentials", "customer_data"]);
+			expect(repeatedBody.assets[0].capabilities).toEqual(["shell", "file_write"]);
+			expect(repeatedBody.assets[0].metadata.access_token).toBe("[REDACTED]");
 		} finally {
 			test.cleanup();
 		}
