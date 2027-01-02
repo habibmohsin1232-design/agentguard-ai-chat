@@ -21,7 +21,7 @@ concurrency:
 
 jobs:
   migrate:
-    if: github.ref == 'refs/heads/agentguard-platform-security-completion' && inputs.confirmation == 'APPLY PRODUCTION MIGRATIONS'
+    if: github.ref == 'refs/heads/agentguard-platform-completion-v1' && inputs.confirmation == 'APPLY PRODUCTION MIGRATIONS'
     runs-on: ubuntu-latest
     environment: production
     timeout-minutes: 20
