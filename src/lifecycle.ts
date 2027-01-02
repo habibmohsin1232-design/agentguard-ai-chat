@@ -37,6 +37,7 @@ export interface MaintenanceResult {
 	assessmentsRemoved: number;
 	monitoringObservationsRemoved: number;
 	monitoringIncidentsRemoved: number;
+	failedOrganizations: number;
 	generatedAt: number;
 }
 
@@ -64,6 +65,7 @@ export async function runScheduledMaintenance(env: Env, now = nowSeconds()): Pro
 	let assessmentsRemoved = 0;
 	let monitoringObservationsRemoved = 0;
 	let monitoringIncidentsRemoved = 0;
+	let failedOrganizations = 0;
 	while (true) {
 		const page = await env.DB.prepare(
 			"SELECT id, chat_retention_days, assessment_retention_days, monitoring_retention_days FROM organizations WHERE id > ? ORDER BY id LIMIT 100"
@@ -71,6 +73,7 @@ export async function runScheduledMaintenance(env: Env, now = nowSeconds()): Pro
 		if (page.results.length === 0) break;
 		for (const organization of page.results) {
 			lastOrganizationId = organization.id;
+			try {
 			const retention = organizationRetention(env, organization);
 			const chatCutoff = now - retention.chatDays * 86400;
 			const assessmentCutoff = now - retention.assessmentDays * 86400;
@@ -99,6 +102,13 @@ export async function runScheduledMaintenance(env: Env, now = nowSeconds()): Pro
 					monitoring_incidents_removed: removedIncidents
 				}, { createdAt: now, queueOutbox: false });
 			}
+			} catch (error) {
+				failedOrganizations += 1;
+				console.error(JSON.stringify({
+					event: "scheduled_retention_organization_failed",
+					errorName: error instanceof Error ? error.name : "UnknownError"
+				}));
+			}
 		}
 	}
 	return {
@@ -115,6 +125,7 @@ export async function runScheduledMaintenance(env: Env, now = nowSeconds()): Pro
 		assessmentsRemoved,
 		monitoringObservationsRemoved,
 		monitoringIncidentsRemoved,
+		failedOrganizations,
 		generatedAt: now
 	};
 }
