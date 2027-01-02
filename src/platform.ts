@@ -62,6 +62,7 @@ import {
 	deleteAiMcpServer,
 	getAiAsset,
 	getAiMcpServer,
+	ingestDiscoveredAiAssets,
 	listAiAssets,
 	listAiFindings,
 	listAiMcpServers,
@@ -2840,6 +2841,7 @@ export async function handlePlatformRequest(request: Request, env: Env, context?
 		if (pathname === "/api/invitations/accept" && request.method === "POST") return acceptInvitation(request, env);
 		if (pathname === "/api/session" && request.method === "GET") return sessionInfo(request, env);
 		if (pathname === "/api/monitoring/ingest" && request.method === "POST") return ingestMonitoringObservation(request, env, context);
+		if (pathname === "/api/ai/discovery/ingest" && request.method === "POST") return ingestDiscoveredAiAssets(request, env);
 		if (pathname === "/api/ai/ingest" && request.method === "POST") return ingestAiInspection(request, env);
 		if (pathname === "/api/ai/traces" && request.method === "POST") return ingestAiTrace(request, env);
 	if (pathname === "/api/billing/stripe/webhook" && request.method === "POST") return stripeWebhook(request, env);
