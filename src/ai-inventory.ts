@@ -907,6 +907,14 @@ export async function updateAiMcpServer(request: Request, env: Env, orgId: strin
 		if (!next || !(AI_MCP_APPROVAL_STATUSES as readonly string[]).includes(next)) return fail("approvalStatus is invalid", 400);
 		approvalStatus = next;
 	}
+	if (input.approvalStatus !== undefined || input.approvedTools !== undefined) {
+		const member = await env.DB.prepare(
+			"SELECT role FROM organization_members WHERE organization_id = ? AND user_id = ?"
+		).bind(orgId, session.user.id).first<{ role: string }>();
+		if (!member || !["owner", "admin"].includes(member.role)) {
+			return fail("Only an organization owner or admin can approve MCP servers or change approved tools", 403);
+		}
+	}
 	let approvedToolsJson = server.approved_tools_json;
 	if (input.approvedTools !== undefined) {
 		const next = readStringArrayField(input, "approvedTools");
