@@ -2882,7 +2882,7 @@ async function platformAdminContractRoute(request: Request, env: Env, url: URL):
 	if (!match) return null;
 	if (request.method !== "PUT" && request.method !== "DELETE") return fail("Method not allowed", 405);
 	const expected = env.PLATFORM_ADMIN_TOKEN?.trim() ?? "";
-	if (!expected || !expected.startsWith("agp_") || expected.length < 40 || expected.length > 256) {
+	if (!/^agp_[A-Fa-f0-9]{64}$/.test(expected)) {
 		return fail("Platform billing administration is not configured", 503);
 	}
 	const supplied = /^Bearer\s+(agp_[A-Za-z0-9_-]{40,252})$/.exec(request.headers.get("authorization") ?? "")?.[1] ?? "";
