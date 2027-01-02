@@ -2885,7 +2885,7 @@ async function platformAdminContractRoute(request: Request, env: Env, url: URL):
 	if (!/^agp_[A-Fa-f0-9]{64}$/.test(expected)) {
 		return fail("Platform billing administration is not configured", 503);
 	}
-	const supplied = /^Bearer\s+(agp_[A-Za-z0-9_-]{40,252})$/.exec(request.headers.get("authorization") ?? "")?.[1] ?? "";
+	const supplied = /^Bearer\s+(agp_[A-Fa-f0-9]{64})$/.exec(request.headers.get("authorization") ?? "")?.[1] ?? "";
 	if (!supplied || !constantTimeEqual(new TextEncoder().encode(supplied), new TextEncoder().encode(expected))) {
 		return fail("Platform administrator authorization is required", 403);
 	}
