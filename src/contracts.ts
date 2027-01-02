@@ -121,9 +121,7 @@ async function liveUsage(env: Env, orgId: string, now: number) {
     "SELECT " +
     "(SELECT COUNT(*) FROM organization_members WHERE organization_id = ?) AS seats, " +
     "((SELECT COUNT(*) FROM monitoring_assets WHERE organization_id = ?) + " +
-    "(SELECT COUNT(*) FROM ai_assets a WHERE a.organization_id = ? AND NOT EXISTS (" +
-      "SELECT 1 FROM monitoring_assets m WHERE m.organization_id = a.organization_id AND a.fingerprint = 'monitoring-asset:' || m.id" +
-    "))) AS assets, " +
+    "(SELECT COUNT(*) FROM ai_assets WHERE organization_id = ? AND monitoring_asset_id IS NULL)) AS assets, " +
     "(SELECT COALESCE(SUM(quantity), 0) FROM organization_usage_events WHERE organization_id = ? AND metric = 'assessments' AND period_start = ?) AS assessments, " +
     "(SELECT COALESCE(SUM(quantity), 0) FROM organization_usage_events WHERE organization_id = ? AND metric = 'monitoring_observations' AND period_start = ?) AS monitoring_observations"
   ).bind(orgId, orgId, orgId, orgId, periodStart, orgId, periodStart).first<{
