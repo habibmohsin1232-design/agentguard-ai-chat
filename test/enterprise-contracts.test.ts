@@ -171,6 +171,37 @@ describe("enterprise contracts, entitlements, and usage metering", () => {
       expect(secondAsset.status).toBe(402);
       expect(test.db.query<{ count: number }>("SELECT COUNT(*) AS count FROM monitoring_assets WHERE organization_id = ?", org.id)[0].count).toBe(1);
 
+      // AI inventory assets share the same organization-wide asset allowance.
+      const blockedAiAsset = await call(ownerSession, `/api/orgs/${org.id}/ai/assets`, {
+        name: "AI inventory over limit",
+        assetKind: "ai_agent",
+        fingerprint: "contract-ai-blocked-01"
+      }, "POST");
+      expect(blockedAiAsset.status).toBe(402);
+      expect(test.db.query<{ count: number }>("SELECT COUNT(*) AS count FROM ai_assets WHERE organization_id = ?", org.id)[0].count).toBe(0);
+
+      // Raise the shared limit to two: one monitoring asset plus one AI inventory asset.
+      expect((await call(ownerSession, `/api/orgs/${org.id}/contract`, { ...validContract, assetLimit: 2 }, "PUT")).status).toBe(200);
+      const aiAsset = await call(ownerSession, `/api/orgs/${org.id}/ai/assets`, {
+        name: "Standalone AI Inventory Agent",
+        assetKind: "ai_agent",
+        fingerprint: "contract-ai-allowed-01",
+        discoverySource: "manual"
+      }, "POST");
+      expect(aiAsset.status).toBe(201);
+
+      // A third asset is blocked even when it uses the other asset API.
+      const thirdMonitoringAsset = await call(ownerSession, `/api/orgs/${org.id}/monitoring/assets`, { ...assetBody, name: "Third Agent" }, "POST");
+      expect(thirdMonitoringAsset.status).toBe(402);
+
+      // Database triggers protect the shared limit even if application checks are bypassed.
+      const ownerId = test.db.query<{ id: string }>("SELECT id FROM users WHERE email = ?", "contract-owner@example.test")[0].id;
+      expect(() => test.db.execute(
+        "INSERT INTO ai_assets (id, organization_id, fingerprint, name, asset_kind, first_seen_at, last_seen_at, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "contract-ai-over-limit-direct", org.id, "contract-ai-direct-01", "Direct AI Asset", "ai_agent",
+        Math.floor(Date.now() / 1000), Math.floor(Date.now() / 1000), ownerId, Math.floor(Date.now() / 1000), Math.floor(Date.now() / 1000)
+      )).toThrow(/entitlement_limit_exceeded/);
+
       // Assessment monthly limit with concurrent requests: exactly one succeeds.
       const configBody = { config: SAFE_CONFIG };
       const [assessA, assessB] = await Promise.all([
@@ -193,6 +224,10 @@ describe("enterprise contracts, entitlements, and usage metering", () => {
       }), test.env, test.ctx as never);
       const firstObservation = await ingest("contract-obs-0001", "203.0.113.21");
       expect(firstObservation.status).toBe(201);
+      // The monitoring-to-AI inventory mirror is explicitly linked and not double-counted.
+      expect(test.db.query<{ count: number }>("SELECT COUNT(*) AS count FROM ai_assets WHERE organization_id = ? AND monitoring_asset_id IS NOT NULL", org.id)[0].count).toBe(1);
+      const usageAfterMirror = await (await call(ownerSession, `/api/orgs/${org.id}/usage`)).json() as { metrics: { assets: { used: number; limit: number } } };
+      expect(usageAfterMirror.metrics.assets).toMatchObject({ used: 2, limit: 2 });
       const secondObservation = await ingest("contract-obs-0002", "203.0.113.22");
       expect(secondObservation.status).toBe(402);
       expect(test.db.query<{ total: number }>("SELECT COALESCE(SUM(quantity), 0) AS total FROM organization_usage_events WHERE organization_id = ? AND metric = 'monitoring_observations'", org.id)[0].total).toBe(1);
@@ -207,7 +242,7 @@ describe("enterprise contracts, entitlements, and usage metering", () => {
 
       const summary = await (await call(ownerSession, `/api/orgs/${org.id}/usage`)).json() as { metrics: Record<string, { used: number; limit: number; remaining: number; overLimit: boolean }> };
       expect(summary.metrics.seats).toMatchObject({ used: 3, limit: 3, remaining: 0, overLimit: true });
-      expect(summary.metrics.assets).toMatchObject({ used: 1, limit: 1, remaining: 0, overLimit: true });
+      expect(summary.metrics.assets).toMatchObject({ used: 2, limit: 2, remaining: 0, overLimit: true });
       expect(summary.metrics.assessments).toMatchObject({ used: 1, limit: 1, remaining: 0, overLimit: true });
       expect(summary.metrics.monitoringObservations).toMatchObject({ used: 1, limit: 1, remaining: 0, overLimit: true });
 
