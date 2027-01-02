@@ -649,11 +649,15 @@ async function loginMfa(request: Request, env: Env, context?: ExecutionContext):
 		"SELECT c.id, c.user_id, c.attempts, c.expires_at, u.email, u.display_name FROM mfa_challenges c JOIN users u ON u.id = c.user_id WHERE c.token_hash = ? AND c.expires_at > ? AND u.disabled_at IS NULL"
 	).bind(tokenHash, nowSeconds()).first<{ id: string; user_id: string; attempts: number; expires_at: number; email: string; display_name: string }>();
 	if (!challenge) return fail("MFA challenge is invalid or expired", 401);
-	if (challenge.attempts >= MAX_MFA_ATTEMPTS) {
+	// Increment attempts atomically. A read-then-write counter lets concurrent
+	// requests all observe the same old value and exceed the challenge limit.
+	const attempt = await env.DB.prepare(
+		"UPDATE mfa_challenges SET attempts = attempts + 1 WHERE id = ? AND attempts < ? AND expires_at > ? RETURNING attempts"
+	).bind(challenge.id, MAX_MFA_ATTEMPTS, nowSeconds()).first<{ attempts: number }>();
+	if (!attempt) {
 		await env.DB.prepare("DELETE FROM mfa_challenges WHERE id = ?").bind(challenge.id).run();
 		return fail("Too many MFA attempts. Sign in again.", 429);
 	}
-	await env.DB.prepare("UPDATE mfa_challenges SET attempts = attempts + 1 WHERE id = ?").bind(challenge.id).run();
 	const verified = await verifySecondFactor(env, challenge.user_id, input.code ?? input.recoveryCode);
 	if (!verified.ok) {
 		await logUserEvent(env, challenge.user_id, "auth.mfa_failed");
