@@ -22,6 +22,39 @@ Internal errors, including rejected async route handlers, are logged as structur
 
 Monitoring is event-driven: collectors submit authenticated observations to `POST /api/monitoring/ingest`, and the Worker assesses configuration snapshots in memory with the read-only engine. It is not continuous inline interception of customer traffic. Every 15 minutes the Cron Trigger also runs a scheduled monitoring sweep. The sweep uses a hashed bucket claim in `rate_limits` for idempotent, concurrency-safe execution, marks active assets with no evidence for 24 hours as `unknown` with a null outcome, records `monitoring.scheduled_check_completed` or `monitoring.scheduled_check_failed` audit events for every organization (including quiet sweeps with no updates), and releases the claim on failure so the next run can retry. Scheduled audit IDs are deterministic per organization and bucket, so a retry after a partial audit failure does not duplicate records. It never creates incidents from missing evidence or ordinary health checks. A configuration change that increases risk (higher severity, higher risk score, or new findings after a lower-risk observation) opens or updates a deduplicated `risk-regression` incident. Each newly opened incident queues one security event for the organization SIEM outbox (with the incident severity preserved) and sends one allowlisted alert through the configured security alert webhook; repeated observations on an existing incident do not send another alert. Retention cleanup deletes old observations and old resolved incidents in the same scheduled maintenance job.
 
+## Collector-driven AI asset discovery
+
+A customer-managed, read-only collector can report AI assets to `POST /api/ai/discovery/ingest`. First create a dedicated monitoring asset for the collector in the organization dashboard and store its one-time `agm_` ingest credential in the customer's secret manager. Never put that credential in source code, logs, tickets, or chat.
+
+The collector sends a JSON batch with 1–25 assets, for example:
+
+```json
+{
+  "discoverySource": "collector",
+  "assets": [
+    {
+      "fingerprint": "endpoint:customer-support-agent-01",
+      "name": "Customer Support Agent",
+      "assetKind": "ai_agent",
+      "environment": "production",
+      "vendor": "Example AI",
+      "capabilities": ["read_only", "tool_call"],
+      "dataClasses": ["customer_data"],
+      "metadata": {
+        "provider": "Example AI",
+        "deployment": "support-prod"
+      }
+    }
+  ]
+}
+```
+
+Send it with `Authorization: Bearer <collector-ingest-token>` and `Content-Type: application/json`. The token scopes the batch to the organization that owns the monitoring asset; an organization ID in the request body is ignored. A batch is limited to 64 KB and 25 assets, and the collector is rate-limited. Fingerprints are stable per-organization identifiers: repeated discoveries update the existing inventory row rather than creating duplicates.
+
+New discoveries are always marked unsanctioned (shadow AI), even if the collector submits a `sanctioned` field. An organization owner/admin must approve them through the authenticated inventory controls. Metadata is secret-redacted before persistence. The collector must run within the customer's authorized environment and only inspect sources the customer has explicitly approved. AgentGuard receives reported metadata; it does not scan the customer's network, call their cloud APIs, or execute agent tools itself.
+
+This endpoint provides the secure ingestion contract, not a pre-installed enterprise scanner. Source-specific collection (endpoint, browser, code repository, cloud, or network) must be supplied and permissioned by the customer.
+
 ## Roles
 
 | Capability | Owner | Admin | Analyst | Viewer |
