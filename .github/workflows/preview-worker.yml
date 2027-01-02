@@ -31,12 +31,10 @@ jobs:
       - name: Type-check and Wrangler dry-run
         run: npm run check
 
-      # wrangler preview creates an isolated Preview environment + URL for this
-      # branch only. It does NOT deploy to or modify Production, and it does not
-      # change the "main" branch or merge/close PR #1.
-      - name: Create Cloudflare Preview (not deploy)
-        uses: cloudflare/wrangler-action@v4
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN }}
-          accountId: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          command: preview
+      # Create an isolated Workers Preview URL for this branch. This is not
+      # a Production deployment and does not modify the main branch.
+      - name: Create Cloudflare Preview (not production)
+        run: npx wrangler preview --json
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
