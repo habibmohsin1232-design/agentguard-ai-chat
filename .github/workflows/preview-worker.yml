@@ -4,7 +4,7 @@ on:
   push:
     branches: [agentguard-platform-completion-v1, agentguard-platform-security-completion]
   pull_request:
-    branches: [agentguard-foundation-v1]
+    branches: [agentguard-foundation-v1, agentguard-platform-completion-v1]
   workflow_dispatch:
 
 permissions:
