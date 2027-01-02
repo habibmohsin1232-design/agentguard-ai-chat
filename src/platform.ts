@@ -1196,8 +1196,9 @@ async function chatAuditEnabled(env: Env, orgId: string): Promise<boolean> {
 async function listChatAudit(request: Request, env: Env, orgId: string, session: SessionContext): Promise<Response> {
 	if (!(await chatAuditEnabled(env, orgId))) return fail("Chat auditing is disabled for this organization", 403);
 	const url = new URL(request.url);
-	const reason = asString(url.searchParams.get("reason"), 500);
-	if (!reason) return fail("An access reason is required", 400);
+	const reasonInput = asString(url.searchParams.get("reason"), 500);
+	if (!reasonInput) return fail("An access reason is required", 400);
+	const reason = redactChatText(reasonInput);
 	const page = paginationValue(url.searchParams.get("page"), 1, 1_000_000);
 	const limit = paginationValue(url.searchParams.get("limit"), 20, 100);
 	if (page === null || limit === null) return fail("Invalid pagination values", 400);
@@ -1220,8 +1221,9 @@ async function exportChatAudit(request: Request, env: Env, orgId: string, sessio
 	if (!(await chatAuditEnabled(env, orgId))) return fail("Chat auditing is disabled for this organization", 403);
 	const input = await bodyJson(request);
 	if (input instanceof Response) return input;
-	const reason = asString(input.reason, 500);
-	if (!reason) return fail("An access reason is required", 400);
+	const reasonInput = asString(input.reason, 500);
+	if (!reasonInput) return fail("An access reason is required", 400);
+	const reason = redactChatText(reasonInput);
 	const rows = await env.DB.prepare(
 		"SELECT c.id AS conversation_id, c.user_id, m.id, m.role, m.content, m.created_at FROM chat_conversations c JOIN chat_messages m ON m.conversation_id = c.id AND m.organization_id = c.organization_id WHERE c.organization_id = ? ORDER BY c.updated_at DESC, m.created_at ASC LIMIT 5000"
 	).bind(orgId).all();
