@@ -7,6 +7,10 @@ on:
     branches: [agentguard-foundation-v1, agentguard-platform-completion-v1]
   workflow_dispatch:
 
+concurrency:
+  group: preview-worker-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}
+  cancel-in-progress: false
+
 permissions:
   contents: read
 
