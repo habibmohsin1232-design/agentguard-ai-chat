@@ -1798,8 +1798,39 @@ async function samlCallback(request: Request, env: Env): Promise<Response> {
 	if (declared !== null && (!/^\d+$/.test(declared) || Number(declared) > samlMaxBodyBytes())) return ssoFailure(413);
 	const contentType = request.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
 	if (contentType !== "application/x-www-form-urlencoded") return ssoFailure(415);
-	const bodyText = await request.text();
-	if (new TextEncoder().encode(bodyText).byteLength > samlMaxBodyBytes()) return ssoFailure(413);
+	if (!request.body) return ssoFailure(400);
+	const reader = request.body.getReader();
+	const chunks: Uint8Array[] = [];
+	let totalBytes = 0;
+	try {
+		while (true) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			if (!value) continue;
+			totalBytes += value.byteLength;
+			if (totalBytes > samlMaxBodyBytes()) {
+				await reader.cancel();
+				return ssoFailure(413);
+			}
+			chunks.push(value);
+		}
+	} catch {
+		return ssoFailure(400);
+	} finally {
+		reader.releaseLock();
+	}
+	const bodyBytes = new Uint8Array(totalBytes);
+	let bodyOffset = 0;
+	for (const chunk of chunks) {
+		bodyBytes.set(chunk, bodyOffset);
+		bodyOffset += chunk.byteLength;
+	}
+	let bodyText: string;
+	try {
+		bodyText = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bodyBytes);
+	} catch {
+		return ssoFailure(400);
+	}
 	const form = new URLSearchParams(bodyText);
 	const samlResponse = form.get("SAMLResponse") ?? "";
 	const relayState = form.get("RelayState") ?? "";
