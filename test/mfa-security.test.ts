@@ -98,6 +98,13 @@ describe("MFA, step-up authentication, and session security", () => {
 			expect((await submitMfa(reuseChallenge, { recoveryCode }, test)).status).toBe(401);
 			const remaining = await call("/api/account/mfa");
 			expect(await remaining.json()).toMatchObject({ enabled: true, recoveryCodesRemaining: 9 });
+
+			// Concurrent requests must not bypass the per-challenge five-attempt cap.
+			const burstChallenge = await startMfaLogin(user.email, DEFAULT_PASSWORD, test);
+			const burst = await Promise.all(Array.from({ length: 10 }, () => submitMfa(burstChallenge, { code: "000000" }, test)));
+			const burstBodies = await Promise.all(burst.map(async response => ({ status: response.status, body: await response.json() as { error?: string } })));
+			expect(burstBodies.filter(item => item.status === 401 && item.body.error === "Invalid MFA code").length).toBeLessThanOrEqual(5);
+			expect(burstBodies.some(item => item.status === 429 || item.body.error === "MFA challenge is invalid or expired")).toBe(true);
 		} finally {
 			test.cleanup();
 		}
