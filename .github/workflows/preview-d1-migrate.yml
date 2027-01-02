@@ -1,0 +1,88 @@
+name: Preview D1 migrations
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_preview_d1_migration:
+        description: Confirm applying migrations to agentguard-preview-db
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: preview-d1-migrations
+  cancel-in-progress: false
+
+jobs:
+  migrate:
+    if: (github.ref == 'refs/heads/agentguard-platform-completion-v1' || github.ref == 'refs/heads/agentguard-platform-security-completion') && inputs.confirm_preview_d1_migration == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out requested branch
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install locked dependencies
+        run: npm ci
+
+      - name: Check required Cloudflare configuration
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -eu
+          test -n "$CLOUDFLARE_API_TOKEN" || { echo "CLOUDFLARE_API_TOKEN is required"; exit 1; }
+          test -n "$CLOUDFLARE_ACCOUNT_ID" || { echo "CLOUDFLARE_ACCOUNT_ID is required"; exit 1; }
+
+      - name: Verify dedicated Preview database identity
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -eu
+          npx --no-install wrangler d1 info agentguard-preview-db --config wrangler.preview-migrations.jsonc --json > "$RUNNER_TEMP/preview-d1-info.json"
+          node -e '
+            const fs = require("node:fs");
+            const info = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + "/preview-d1-info.json", "utf8"));
+            const expectedName = "agentguard-preview-db";
+            const expectedId = "eec094b8-5a51-414d-99a3-7c1a570efaf1";
+            if (info.name !== expectedName || info.uuid !== expectedId) {
+              console.error(`D1 identity mismatch; expected ${expectedName} (${expectedId}), got ${info.name} (${info.uuid})`);
+              process.exit(1);
+            }
+            console.log(`Verified ${info.name} (${info.uuid})`);
+          '
+
+      - name: List pending Preview migrations
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx --no-install wrangler d1 migrations list agentguard-preview-db --remote --config wrangler.preview-migrations.jsonc
+
+      - name: Apply Preview migrations
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx --no-install wrangler d1 migrations apply agentguard-preview-db --remote --config wrangler.preview-migrations.jsonc
+
+      - name: Verify no Preview migrations remain pending
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -eu
+          output="$(npx --no-install wrangler d1 migrations list agentguard-preview-db --remote --config wrangler.preview-migrations.jsonc)"
+          printf '%s\n' "$output"
+          printf '%s\n' "$output" | grep -Fq 'No migrations to apply!' || {
+            echo "Preview D1 still has pending migrations; refusing to report success."
+            exit 1
+          }

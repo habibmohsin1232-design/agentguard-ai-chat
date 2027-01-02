@@ -1,8 +1,8 @@
 {
 	"name": "agentguard-ai-chat",
-	"description": "A simple chat application powered by Cloudflare Workers AI",
+	"description": "Multi-tenant AI agent security assessments and protection platform",
 	"cloudflare": {
-		"label": "LLM Chat App",
+		"label": "AgentGuard Global",
 		"products": [
 			"Workers",
 			"Workers AI",
@@ -17,23 +17,37 @@
 		"publish": true
 	},
 	"devDependencies": {
-		"@cloudflare/vitest-pool-workers": "0.21.3",
 		"@cloudflare/workers-types": "^5.20261102.1",
+		"@redocly/cli": "^2.99.0",
 		"@types/node": "24.10.1",
-		"@vitest/runner": "4.1.10",
-		"@vitest/snapshot": "4.1.10",
+		"playwright": "1.66.1",
 		"typescript": "5.9.3",
-		"vitest": "4.1.10",
-		"wrangler": "4.136.1"
+		"vitest": "^4.1.12",
+		"wrangler": "^4.177.0"
 	},
 	"private": true,
 	"scripts": {
+		"backup:local": "node scripts/backup-local.mjs",
 		"cf-typegen": "wrangler types",
-		"check": "tsc --noEmit && wrangler deploy --dry-run",
+		"check": "tsc --noEmit && npm run validate:openapi && wrangler deploy --dry-run",
 		"deploy": "wrangler deploy",
 		"dev": "wrangler dev",
 		"e2e:dev": "wrangler dev --config wrangler.e2e.jsonc",
+		"readiness:staging": "node scripts/staging-readiness.mjs",
+		"restore:local": "node scripts/restore-local.mjs",
 		"start": "wrangler dev",
-		"test": "vitest"
+		"test": "vitest run",
+		"test:e2e": "vitest run --config vitest.e2e.config.mts",
+		"test:migrations": "vitest run test/migration-upgrade.test.ts",
+		"validate:openapi": "redocly lint openapi/agentguard.yaml",
+		"smoke:staging": "node scripts/staging-smoke.mjs"
+	},
+	"dependencies": {
+		"@node-saml/node-saml": "^5.3.0"
+	},
+	"overrides": {
+		"miniflare": {
+			"ws": "8.23.4"
+		}
 	}
 }

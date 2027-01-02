@@ -1,11 +1,23 @@
 {
 	"$schema": "node_modules/wrangler/config-schema.json",
-	"name": "llm-chat-app-template-e2e",
+	"name": "agentguard-ai-chat-e2e",
 	"main": "src/index.ts",
 	"compatibility_date": "2025-10-08",
 	"compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+	"ai": {
+		"binding": "AI"
+	},
+	// Copy the real D1 binding from wrangler.jsonc after creating the database.
+	// Do not use a fabricated Cloudflare database ID.
+	// "d1_databases": [{
+	//   "binding": "DB",
+	//   "database_name": "agentguard-db",
+	//   "database_id": "<ID returned by wrangler d1 create>",
+	//   "migrations_dir": "migrations"
+	// }],
 	"assets": {
 		"binding": "ASSETS",
-		"directory": "./public"
+		"directory": "./public",
+		"not_found_handling": "single-page-application"
 	}
 }

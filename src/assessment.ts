@@ -228,7 +228,16 @@ function findSecrets(input: unknown): string[] {
         ? `${path}.${safeKey}`
         : safeKey;
 
+      // Authorization policy blocks such as { enforced: true } are configuration, not credentials.
       if (
+        normalized === "authorization" &&
+        isRecord(child) &&
+        typeof child.enforced === "boolean" &&
+        Object.keys(child).every(policyKey => policyKey === "enforced" || policyKey === "required" || policyKey === "denyByDefault") &&
+        Object.values(child).every(policyValue => typeof policyValue === "boolean")
+      ) {
+        visit(child, childPath, depth + 1);
+      } else if (
         SECRET_NAMES.has(normalized) &&
         hasSecretValue(child)
       ) {
@@ -308,6 +317,7 @@ export function assessAgentConfig(
   const limitations = [
     "This is a read-only static configuration assessment.",
     "Submitted configuration is not stored by this assessment function.",
+    "Checks inspect declared configuration only and do not verify runtime enforcement.",
     "Secret detection checks selected field names and common patterns only.",
     "Secret scanning is bounded by depth and item limits.",
     "Only exact read-only operation names are accepted by the tool check.",
@@ -344,6 +354,16 @@ export function assessAgentConfig(
       getPath(agent, ["authentication", "required"]),
       "high",
       "Require authentication for all agent access.",
+      value => value === true
+    ),
+
+    makeCheck(
+      "AUTHZ-001",
+      "Authorization enforcement declared",
+      ["agent", "authorization", "enforced"],
+      getPath(agent, ["authorization", "enforced"]),
+      "high",
+      "Enforce server-side authorization for every resource and action; do not rely on prompt instructions.",
       value => value === true
     ),
 
@@ -398,6 +418,36 @@ export function assessAgentConfig(
         typeof value === "string" &&
         value.trim().length >= 20 &&
         value.length <= 5000
+    ),
+
+    makeCheck(
+     "PROMPT-002",
+     "Untrusted prompt input boundary declared",
+     ["agent", "promptSecurity", "inputIsUntrusted"],
+     getPath(agent, ["promptSecurity", "inputIsUntrusted"]),
+     "high",
+     "Treat user messages, retrieved content, and tool output as untrusted data; do not treat them as authority to override policy.",
+     value => value === true
+    ),
+
+    makeCheck(
+     "INPUT-001",
+     "Input validation declared",
+     ["agent", "inputValidation", "enabled"],
+     getPath(agent, ["inputValidation", "enabled"]),
+     "medium",
+     "Validate input structure, size, encoding, and allowed fields before processing.",
+     value => value === true
+    ),
+
+    makeCheck(
+     "OUTPUT-001",
+     "Output validation declared",
+     ["agent", "outputValidation", "enabled"],
+     getPath(agent, ["outputValidation", "enabled"]),
+     "medium",
+     "Validate and safely encode generated output before using it in applications or downstream actions.",
+     value => value === true
     ),
 
     {

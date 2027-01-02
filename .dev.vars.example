@@ -1,0 +1,39 @@
+# Local-only public runtime configuration. Copy to .dev.vars and edit.
+APP_ORIGIN="http://localhost:8787"
+PUBLIC_APP_URL="http://localhost:8787"
+
+# Optional Resend values for local email delivery. Never commit actual values.
+EMAIL_FROM=""
+EMAIL_API_KEY=""
+
+# Optional retention configuration. Invalid values fall back to the safe default.
+# CHAT_RETENTION_DAYS="30"
+# AUDIT_ARCHIVE_AFTER_DAYS="365"
+
+# Optional provider-neutral security alert webhook. Leave unset unless a real
+# HTTPS receiver is configured. Never commit an actual URL or token.
+# SECURITY_ALERT_WEBHOOK_URL=""
+# SECURITY_ALERT_WEBHOOK_TOKEN=""
+
+# Required for MFA, OIDC client secrets, and SIEM signing secrets.
+# Generate with: openssl rand -base64 32
+# CREDENTIAL_ENCRYPTION_KEY=""
+
+# Required for signed audit archive creation and verification. Minimum 32 characters.
+# AUDIT_ARCHIVE_HMAC_KEY=""
+
+# Optional Cloudflare AI Gateway. When set, chat tries the gateway and falls back
+# to the Workers AI binding. Use an HTTPS gateway URL without query or credentials.
+# AI_GATEWAY_URL=""
+# AI_GATEWAY_TOKEN=""
+
+# Local backup/restore scripts only. Never commit this value. You can also use
+# --hmac-key-file with a mode-0600 file instead of this variable.
+# BACKUP_HMAC_KEY=""
+
+# Optional local edge-authentication test. To enable it, set all three values.
+# Production should set CF_ACCESS_REQUIRED="true" with the team's exact domain
+# and the Access application's AUD tag. Do not commit real credentials.
+# CF_ACCESS_REQUIRED="false"
+# CF_ACCESS_TEAM_DOMAIN="https://<your-team-name>.cloudflareaccess.com"
+# CF_ACCESS_AUD="<your-cloudflare-access-application-aud>"

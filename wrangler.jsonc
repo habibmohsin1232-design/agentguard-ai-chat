@@ -8,12 +8,40 @@
 	"main": "src/index.ts",
 	"compatibility_date": "2025-10-08",
 	"compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+	// Create a D1 database and add its real identifier here before local DB-backed
+	// development/deployment. See README.md; no placeholder Cloudflare ID is used.
+	// "d1_databases": [{
+	//   "binding": "DB",
+	//   "database_name": "agentguard-db",
+	//   "database_id": "<ID returned by wrangler d1 create>",
+	//   "migrations_dir": "migrations"
+	// }],
 	"assets": {
 		"binding": "ASSETS",
-		"directory": "./public"
+		"directory": "./public",
+		"not_found_handling": "single-page-application",
+		"run_worker_first": ["/api/*", "/scim/*"]
+	},
+	"triggers": {
+		"crons": ["* * * * *"]
 	},
 	"observability": {
 		"enabled": true
+	},
+	"previews": {
+		"vars": {
+			"APP_ORIGIN": "https://agentguard-platform-security-completion-agentguard-ai-chat.mrmasikhan65.workers.dev"
+		},
+		"ai": {
+			"binding": "AI"
+		},
+		"d1_databases": [
+			{
+				"binding": "DB",
+				"database_name": "agentguard-preview-db",
+				"database_id": "eec094b8-5a51-414d-99a3-7c1a570efaf1"
+			}
+		]
 	},
 	"ai": {
 		"binding": "AI"
