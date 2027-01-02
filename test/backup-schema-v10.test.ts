@@ -20,9 +20,10 @@ describe("backup schema compatibility for recent migrations", () => {
         db.close();
       }
       const inspection = inspectSqliteDatabase(path);
-      expect(inspection.schemaVersion).toBe(9);
+      expect(inspection.schemaVersion).toBe(10);
       expect(inspection.tables).toContain("ai_assets");
       expect(inspection.tables).toContain("ai_enforcement_approvals");
+      expect(inspection.tables).toContain("session_auth_methods");
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
