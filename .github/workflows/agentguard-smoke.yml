@@ -138,11 +138,11 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           set -eu
-          npx --no-install wrangler d1 execute agentguard-preview-db --remote --config wrangler.preview-migrations.jsonc --command "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('organizations','organization_members','assessments','audit_logs','monitoring_assets','ai_assets','ai_inspections','ai_traces','ai_incidents','ai_policies','organization_contracts') ORDER BY name;" --json > "$RUNNER_TEMP/preview-tables.json"
+          npx --no-install wrangler d1 execute agentguard-preview-db --remote --config wrangler.preview-migrations.jsonc --command "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('organizations','organization_members','assessments','audit_logs','monitoring_assets','ai_assets','ai_inspections','ai_traces','ai_incidents','ai_policies','organization_contracts','session_auth_methods') ORDER BY name;" --json > "$RUNNER_TEMP/preview-tables.json"
           node -e '
             const fs = require("node:fs");
             const text = fs.readFileSync(process.env.RUNNER_TEMP + "/preview-tables.json", "utf8");
-            const required = ["organizations","organization_members","assessments","audit_logs","monitoring_assets","ai_assets","ai_inspections","ai_traces","ai_incidents","ai_policies","organization_contracts"];
+            const required = ["organizations","organization_members","assessments","audit_logs","monitoring_assets","ai_assets","ai_inspections","ai_traces","ai_incidents","ai_policies","organization_contracts","session_auth_methods"];
             const missing = required.filter(name => !text.includes(JSON.stringify(name)));
             if (missing.length) {
               console.error("Missing expected Preview tables: " + missing.join(", "));
