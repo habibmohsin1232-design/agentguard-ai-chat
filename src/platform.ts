@@ -2878,14 +2878,14 @@ async function stripeWebhook(request: Request, env: Env): Promise<Response> {
 }
 
 async function platformAdminContractRoute(request: Request, env: Env, url: URL): Promise<Response | null> {
-	const match = /^\\/api\\/platform\\/orgs\\/([^/]+)\\/contract$/.exec(url.pathname);
+	const match = /^\/api\/platform\/orgs\/([^/]+)\/contract$/.exec(url.pathname);
 	if (!match) return null;
 	if (request.method !== "PUT" && request.method !== "DELETE") return fail("Method not allowed", 405);
 	const expected = env.PLATFORM_ADMIN_TOKEN?.trim() ?? "";
 	if (!expected || !expected.startsWith("agp_") || expected.length < 40 || expected.length > 256) {
 		return fail("Platform billing administration is not configured", 503);
 	}
-	const supplied = /^Bearer\\s+(agp_[A-Za-z0-9_-]{40,252})$/.exec(request.headers.get("authorization") ?? "")?.[1] ?? "";
+	const supplied = /^Bearer\s+(agp_[A-Za-z0-9_-]{40,252})$/.exec(request.headers.get("authorization") ?? "")?.[1] ?? "";
 	if (!supplied || !constantTimeEqual(new TextEncoder().encode(supplied), new TextEncoder().encode(expected))) {
 		return fail("Platform administrator authorization is required", 403);
 	}
@@ -2915,7 +2915,7 @@ export async function handlePlatformRequest(request: Request, env: Env, context?
 			return fail("Website asset service unavailable", 502);
 		}
 	}
-	const machineBearer = /^Bearer\s+(agk_|ags_|agm_)/.test(request.headers.get("authorization") ?? "");
+	const machineBearer = /^Bearer\s+(agk_|ags_|agm_|agp_)/.test(request.headers.get("authorization") ?? "");
 	const samlPostBack = url.pathname === "/api/auth/saml/callback" && request.method === "POST";
 	// Stripe sends server-to-server webhooks without an Origin header; authenticity is verified by HMAC signature in stripeWebhook().
 	const stripeWebhookPost = url.pathname === "/api/billing/stripe/webhook" && request.method === "POST";
