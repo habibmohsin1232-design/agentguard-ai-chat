@@ -862,10 +862,6 @@ async function loadSaml() {
 
 async function loadContract() {
 	if (!state.organizationId) return;
-	const form = byId("contract-form");
-	const canConfigure = state.role === "owner";
-	form.hidden = !canConfigure;
-	byId("contract-remove-button").hidden = !canConfigure;
 	try {
 		const result = await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/contract`);
 		const statusTarget = byId("contract-status");
@@ -876,16 +872,6 @@ async function loadContract() {
 			return;
 		}
 		const contract = result.contract;
-		form.elements.contractReference.value = contract.contractReference || "";
-		form.elements.planCode.value = contract.planCode;
-		form.elements.status.value = contract.status;
-		form.elements.seatLimit.value = contract.limits.seats;
-		form.elements.assetLimit.value = contract.limits.assets;
-		form.elements.assessmentMonthlyLimit.value = contract.limits.assessmentsMonthly;
-		form.elements.observationMonthlyLimit.value = contract.limits.monitoringObservationsMonthly;
-		form.elements.billingContactEmail.value = contract.billingContactEmail || "";
-		form.elements.billingNotes.value = contract.billingNotes || "";
-		byId("contract-remove-button").disabled = false;
 		statusTarget.textContent = `${contract.planName} (${contract.planCode}) · ${contract.status} · ref ${contract.contractReference} · seats ${describe(usage.metrics.seats)} · assets ${describe(usage.metrics.assets)} · monthly assessments ${describe(usage.metrics.assessments)} · monthly monitoring observations ${describe(usage.metrics.monitoringObservations)}. ${result.payment.note}`;
 	} catch (error) {
 		setNotice("contract-message", error.message, "error");
@@ -1986,34 +1972,6 @@ async function bootstrap() {
 			await loadSaml();
 			await loadEnterpriseStatus();
 		} catch (error) { setNotice("saml-message", error.message, "error"); }
-	});
-	byId("contract-form").addEventListener("submit", async event => {
-		event.preventDefault();
-		const form = event.currentTarget;
-		const values = new FormData(form);
-		try {
-			await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/contract`, "PUT", {
-				contractReference: values.get("contractReference"),
-				planCode: values.get("planCode"),
-				status: values.get("status"),
-				seatLimit: Number(values.get("seatLimit")),
-				assetLimit: Number(values.get("assetLimit")),
-				assessmentMonthlyLimit: Number(values.get("assessmentMonthlyLimit")),
-				observationMonthlyLimit: Number(values.get("observationMonthlyLimit")),
-				billingContactEmail: values.get("billingContactEmail"),
-				billingNotes: values.get("billingNotes")
-			});
-			setNotice("contract-message", "Enterprise contract saved.", "success");
-			await loadContract();
-		} catch (error) { setNotice("contract-message", error.message, "error"); }
-	});
-	byId("contract-remove-button").addEventListener("click", async () => {
-		if (!window.confirm("Remove this enterprise contract? Organization usage will return to unlimited compatibility mode.")) return;
-		try {
-			await api(`/api/orgs/${encodeURIComponent(state.organizationId)}/contract`, "DELETE", { confirm: true });
-			setNotice("contract-message", "Enterprise contract removed.", "success");
-			await loadContract();
-		} catch (error) { setNotice("contract-message", error.message, "error"); }
 	});
 	byId("scim-token-form").addEventListener("submit", async event => {
 		event.preventDefault();
