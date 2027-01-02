@@ -1,6 +1,7 @@
 import type { Env, SessionContext } from "./types";
 import { asString, fail, json, nowSeconds, readJsonBody, type JsonRecord } from "./http";
 import { recordAuditEvent } from "./audit";
+import { redactSecrets } from "./siem";
 import type { DetectionCategory, InspectionDirection } from "./ai-detection";
 
 /**
@@ -33,6 +34,11 @@ export interface AiPolicyRow {
 }
 
 const POLICY_COLUMNS = "id, organization_id, name, description, policy_type, enabled, enforcement_mode, severity, rules_json, created_by, created_at, updated_at";
+
+function redactPolicyText(value: string): string {
+	const redacted = redactSecrets(value);
+	return typeof redacted === "string" ? redacted : "[REDACTED]";
+}
 
 export function publicAiPolicy(row: AiPolicyRow) {
 	return {
@@ -76,7 +82,8 @@ export async function getAiPolicy(env: Env, orgId: string, policyId: string): Pr
 export async function createAiPolicy(request: Request, env: Env, orgId: string, session: SessionContext): Promise<Response> {
 	const input = await readJsonBody(request);
 	if (input instanceof Response) return input;
-	const name = asString(input.name, 120);
+	const nameInput = asString(input.name, 120);
+	const name = nameInput ? redactPolicyText(nameInput) : null;
 	if (!name) return fail("name of 1 to 120 characters is required", 400);
 	const policyType = asString(input.policyType, 40);
 	if (!policyType || !(AI_POLICY_TYPES as readonly string[]).includes(policyType)) return fail("policyType is invalid", 400);
@@ -84,14 +91,15 @@ export async function createAiPolicy(request: Request, env: Env, orgId: string, 
 	if (!enforcementMode || !(AI_ENFORCEMENT_MODES as readonly string[]).includes(enforcementMode)) return fail("enforcementMode is invalid", 400);
 	const severity = input.severity === undefined ? "medium" : asString(input.severity, 10);
 	if (!severity || !(AI_POLICY_SEVERITIES as readonly string[]).includes(severity)) return fail("severity is invalid", 400);
-	const description = input.description === undefined ? "" : asString(input.description, 500);
+	const descriptionInput = input.description === undefined ? "" : asString(input.description, 500);
+	const description = descriptionInput === null ? null : redactPolicyText(descriptionInput);
 	if (description === null) return fail("description must be 1 to 500 characters", 400);
 	const enabled = input.enabled === undefined ? true : input.enabled;
 	if (typeof enabled !== "boolean") return fail("enabled must be a boolean", 400);
 	let rulesJson = "{}";
 	if (input.rules !== undefined) {
 		if (typeof input.rules !== "object" || input.rules === null || Array.isArray(input.rules)) return fail("rules must be a JSON object", 400);
-		rulesJson = JSON.stringify(input.rules);
+		rulesJson = JSON.stringify(redactSecrets(input.rules));
 		if (new TextEncoder().encode(rulesJson).byteLength > 8192) return fail("rules is too large", 413);
 	}
 	const now = nowSeconds();
@@ -113,15 +121,15 @@ export async function updateAiPolicy(request: Request, env: Env, orgId: string, 
 	if (input instanceof Response) return input;
 	let name = existing.name;
 	if (input.name !== undefined) {
-		const next = asString(input.name, 120);
-		if (!next) return fail("name must be 1 to 120 characters", 400);
-		name = next;
+		const nextInput = asString(input.name, 120);
+		if (!nextInput) return fail("name must be 1 to 120 characters", 400);
+		name = redactPolicyText(nextInput);
 	}
 	let description = existing.description;
 	if (input.description !== undefined) {
-		const next = asString(input.description, 500);
-		if (next === null) return fail("description must be 1 to 500 characters", 400);
-		description = next;
+		const nextInput = asString(input.description, 500);
+		if (nextInput === null) return fail("description must be 1 to 500 characters", 400);
+		description = redactPolicyText(nextInput);
 	}
 	let enforcementMode = existing.enforcement_mode;
 	if (input.enforcementMode !== undefined) {
