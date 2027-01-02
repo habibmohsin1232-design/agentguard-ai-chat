@@ -2915,11 +2915,14 @@ export async function handlePlatformRequest(request: Request, env: Env, context?
 			return fail("Website asset service unavailable", 502);
 		}
 	}
-	const machineBearer = /^Bearer\s+(agk_|ags_|agm_|agp_)/.test(request.headers.get("authorization") ?? "");
+	const machineBearer = /^Bearer\s+(agk_|ags_|agm_)/.test(request.headers.get("authorization") ?? "");
 	const samlPostBack = url.pathname === "/api/auth/saml/callback" && request.method === "POST";
 	// Stripe sends server-to-server webhooks without an Origin header; authenticity is verified by HMAC signature in stripeWebhook().
 	const stripeWebhookPost = url.pathname === "/api/billing/stripe/webhook" && request.method === "POST";
-	if (["POST", "PUT", "PATCH", "DELETE"].includes(request.method) && !machineBearer && !samlPostBack && !stripeWebhookPost && !verifyOrigin(request, env)) return fail("Invalid request origin", 403);
+	// Only this exact operator endpoint accepts a non-browser platform-admin bearer; do not
+	// let that token prefix bypass Origin/CSRF protection on unrelated API routes.
+	const platformAdminContractRequest = /^\/api\/platform\/orgs\/[^/]+\/contract$/.test(url.pathname) && ["PUT", "DELETE"].includes(request.method);
+	if (["POST", "PUT", "PATCH", "DELETE"].includes(request.method) && !machineBearer && !samlPostBack && !stripeWebhookPost && !platformAdminContractRequest && !verifyOrigin(request, env)) return fail("Invalid request origin", 403);
 	try {
 		// Await the dispatch inside this try block so rejected async route
 		// handlers are logged and converted to a sanitized 503 response.
