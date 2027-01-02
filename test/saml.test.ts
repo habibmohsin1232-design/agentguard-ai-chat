@@ -175,6 +175,25 @@ async function callback(test: ReturnType<typeof createTestEnv>, binding: string,
   return handlePlatformRequest(callbackRequest(binding, samlResponseXml, relayState), test.env, test.ctx as never);
 }
 
+describe("SAML 2.0 callback request bounds", () => {
+  it("rejects an oversized chunked form body before consuming it into memory", async () => {
+    const test = createTestEnv();
+    try {
+      const body = `SAMLResponse=${"A".repeat(600 * 1024)}&RelayState=oversized-state`;
+      const request = new Request(CALLBACK_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body
+      });
+      expect(request.headers.has("content-length")).toBe(false);
+      const response = await handlePlatformRequest(request, test.env, test.ctx as never);
+      expect(response.status).toBe(413);
+    } finally {
+      test.cleanup();
+    }
+  });
+});
+
 describe("SAML 2.0 enterprise single sign-on", () => {
   it("configures SAML safely, rejects invalid certificates and URLs, and publishes metadata", async () => {
     const { test, org, otherOrg, ownerSession, adminSession, otherSession } = await setup();
