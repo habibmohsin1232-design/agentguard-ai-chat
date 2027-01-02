@@ -95,5 +95,5 @@ The script is static and offline. `ready: true` means all offline checks pass; `
 - Organization-controlled chat auditing is implemented and disabled by default; access requires an administrator role and a recorded reason.
 - Stripe billing webhooks can be received and verified when configured; manual enterprise invoicing remains supported.
 - Audit logs and archives have no deletion workflow.
-- Organization-wide MFA enforcement blocks organization-scoped routes for interactive password accounts without MFA. Accounts with an active SSO identity are treated as MFA-covered by their identity provider; API keys and monitoring ingest tokens do not use interactive MFA.
+- Organization-wide MFA enforcement blocks password-authenticated sessions without local MFA. Only the current session created by successful OIDC/SAML authentication for the same organization can use the SSO exception while its matching identity remains active; an SSO-linked user signing in with a password is still required to complete local MFA. Customers must enforce MFA at their IdP; AgentGuard does not independently normalize provider-specific MFA assurance claims.
 - Local tests and checks do not replace staging verification against Cloudflare services.
