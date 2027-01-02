@@ -69,6 +69,8 @@ describe("AI security assessment", () => {
 	});
 });
 
+const validAssessment = "{\"findings\":[{\"id\":\"AI-GATEWAY-001\",\"title\":\"Test finding\",\"severity\":\"medium\",\"confidence\":0.8,\"evidence\":\"synthetic test evidence\",\"explanation\":\"synthetic test\",\"recommendation\":\"synthetic test\"}],\"summary\":\"Synthetic gateway test response.\",\"limitations\":[\"Synthetic test only.\"]}";
+
 describe("Cloudflare AI Gateway routing", () => {
 	it("routes AI security assessments through the configured gateway with its bearer token", async () => {
 		const test = createTestEnv({
