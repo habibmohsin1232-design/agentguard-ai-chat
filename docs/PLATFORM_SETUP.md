@@ -246,3 +246,16 @@ Current intentional limitations:
 - Audit logs and archives are append-only and retained after organization deletion; there is no per-event audit deletion workflow. Archives do not delete hot audit events.
 - Security alert delivery requires an operator-configured HTTPS webhook. SIEM delivery requires a per-organization HTTPS webhook; without one, outbox events are marked skipped.
 - The app does not claim production certification.
+
+
+## Cloudflare Access edge JWT validation
+
+To put AgentGuard behind Cloudflare Access, configure an Access self-hosted application for the Worker hostname. Keep the application's signing algorithm on RS256. In Worker environment variables, set:
+
+- `CF_ACCESS_REQUIRED=true`
+- `CF_ACCESS_TEAM_DOMAIN=https://<your-team-name>.cloudflareaccess.com`
+- `CF_ACCESS_AUD=<the application's Application Audience (AUD) tag>`
+
+The Worker reads the `Cf-Access-Jwt-Assertion` header and fetches public signing keys from `https://<your-team-name>.cloudflareaccess.com/cdn-cgi/access/certs`. It checks the RS256 signature using the token's `kid`, then checks the exact configured issuer, the configured AUD value, `exp`, and `nbf` (and rejects a future `iat`). JWKS responses are cached for five minutes and refreshed once after a key mismatch to handle signing-key rotation. Missing or malformed required configuration and unavailable signing keys fail closed; missing, malformed, expired, wrong-issuer, wrong-audience, or bad-signature tokens are rejected.
+
+For local development, leave the three variables unset. If `CF_ACCESS_REQUIRED=true` is set without both the team domain and AUD, all requests return 503 instead of silently bypassing Access. Access JWT validation is an additional edge-authentication layer, not an AgentGuard account or organization role: the normal AgentGuard login, membership lookup, tenant checks, and Owner/Admin/Analyst/Viewer authorization remain mandatory. The current validator intentionally supports RS256; ML-DSA-44 tokens require a separate implementation and key endpoint.

@@ -284,6 +284,97 @@ export async function verifyIdToken(
 	};
 }
 
+
+export interface CloudflareAccessClaims {
+	iss: string;
+	sub: string;
+	aud: string | string[];
+	exp: number;
+	nbf?: number;
+	iat?: number;
+	email?: string;
+}
+
+/**
+ * Verify a Cloudflare Access application JWT (RS256 only).
+ * The caller supplies keys fetched from the trusted team's /cdn-cgi/access/certs endpoint.
+ */
+export async function verifyCloudflareAccessToken(
+	token: string,
+	jwks: JsonRecord[],
+	expected: { issuer: string; audience: string; now?: number }
+): Promise<CloudflareAccessClaims | null> {
+	if (typeof token !== "string" || token.length === 0 || token.length > 32 * 1024) return null;
+	if (!expected.issuer || !expected.audience || expected.audience.length > 2048) return null;
+
+	const parts = token.split(".");
+	if (parts.length !== 3 || parts.some(part => !part || part.length > 24 * 1024)) return null;
+	const header = decodeJsonSegment(parts[0]);
+	const claims = decodeJsonSegment(parts[1]);
+	const signature = decodeBytesSegment(parts[2]);
+	if (!header || !claims || !signature) return null;
+	if (header.alg !== "RS256" || (header.typ !== undefined && header.typ !== "JWT") || header.crit !== undefined) return null;
+	const kid = typeof header.kid === "string" && header.kid.length > 0 && header.kid.length <= 255 ? header.kid : null;
+	if (!kid) return null;
+
+	const candidateKeys = jwks.filter(key => {
+		if (key.kty !== "RSA" || key.kid !== kid) return false;
+		if (key.use !== undefined && key.use !== "sig") return false;
+		if (key.alg !== undefined && key.alg !== "RS256") return false;
+		if (key.key_ops !== undefined && (!Array.isArray(key.key_ops) || !key.key_ops.includes("verify"))) return false;
+		return typeof key.n === "string" && typeof key.e === "string";
+	});
+	if (candidateKeys.length !== 1) return null;
+
+	let signatureValid = false;
+	try {
+		const key = await crypto.subtle.importKey(
+			"jwk",
+			candidateKeys[0] as unknown as JsonWebKey,
+			{ name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+			false,
+			["verify"]
+		);
+		signatureValid = await crypto.subtle.verify(
+			"RSASSA-PKCS1-v1_5",
+			key,
+			signature,
+			new TextEncoder().encode(`${parts[0]}.${parts[1]}`)
+		);
+	} catch {
+		return null;
+	}
+	if (!signatureValid) return null;
+
+	const issuer = configuredIssuer(claims.iss);
+	const expectedIssuer = configuredIssuer(expected.issuer);
+	if (!issuer || !expectedIssuer || issuer !== expectedIssuer) return null;
+
+	const audiences = typeof claims.aud === "string"
+		? [claims.aud]
+		: Array.isArray(claims.aud) && claims.aud.length > 0 && claims.aud.length <= 10 &&
+			claims.aud.every(item => typeof item === "string" && item.length > 0 && item.length <= 2048)
+			? claims.aud as string[]
+			: [];
+	if (!audiences.includes(expected.audience)) return null;
+
+	const now = expected.now ?? Math.floor(Date.now() / 1000);
+	if (typeof claims.exp !== "number" || !Number.isFinite(claims.exp) || claims.exp <= now) return null;
+	if (claims.nbf !== undefined && (typeof claims.nbf !== "number" || !Number.isFinite(claims.nbf) || claims.nbf > now + 60)) return null;
+	if (claims.iat !== undefined && (typeof claims.iat !== "number" || !Number.isFinite(claims.iat) || claims.iat > now + 60)) return null;
+	if (typeof claims.sub !== "string" || !claims.sub.trim() || claims.sub.length > 255) return null;
+
+	return {
+		iss: issuer,
+		sub: claims.sub,
+		aud: claims.aud as string | string[],
+		exp: claims.exp,
+		nbf: typeof claims.nbf === "number" ? claims.nbf : undefined,
+		iat: typeof claims.iat === "number" ? claims.iat : undefined,
+		email: typeof claims.email === "string" && claims.email.length <= 254 ? claims.email : undefined
+	};
+}
+
 export async function stateHash(state: string): Promise<string> {
 	return sha256(state);
 }

@@ -30,3 +30,10 @@ EMAIL_API_KEY=""
 # Local backup/restore scripts only. Never commit this value. You can also use
 # --hmac-key-file with a mode-0600 file instead of this variable.
 # BACKUP_HMAC_KEY=""
+
+# Optional local edge-authentication test. To enable it, set all three values.
+# Production should set CF_ACCESS_REQUIRED="true" with the team's exact domain
+# and the Access application's AUD tag. Do not commit real credentials.
+# CF_ACCESS_REQUIRED="false"
+# CF_ACCESS_TEAM_DOMAIN="https://<your-team-name>.cloudflareaccess.com"
+# CF_ACCESS_AUD="<your-cloudflare-access-application-aud>"

@@ -1,4 +1,5 @@
 import { handlePlatformRequest } from "./platform";
+import { verifyCloudflareAccessRequest } from "./cloudflare-access";
 import { runScheduledMaintenance } from "./lifecycle";
 import { runScheduledMonitoring } from "./monitoring";
 import { runScheduledContractExpiry } from "./contracts";
@@ -43,6 +44,8 @@ function logScheduledFailure(event: string, error: unknown): void {
 
 export default {
 	async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+		const accessFailure = await verifyCloudflareAccessRequest(request, env);
+		if (accessFailure) return secureResponse(accessFailure);
 		const response = await handlePlatformRequest(request, env, ctx);
 		return secureResponse(response);
 	},

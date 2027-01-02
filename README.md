@@ -78,3 +78,10 @@ BACKUP_HMAC_KEY=<secret> npm run restore:local -- --backup ./backups/<file>.sqli
 ```
 
 Tests use local SQLite and a local Chromium harness; they do not use Cloudflare credentials. Live provider behavior requires staging verification.
+
+
+## Cloudflare Access edge authentication
+
+The Worker can require a Cloudflare Access application JWT on every incoming request. Set `CF_ACCESS_REQUIRED=true`, `CF_ACCESS_TEAM_DOMAIN=https://<your-team-name>.cloudflareaccess.com`, and `CF_ACCESS_AUD=<application-audience-tag>` as Worker variables. The Worker verifies the `Cf-Access-Jwt-Assertion` header against the team's `/cdn-cgi/access/certs` JWKS, matching the `kid` and RS256 signature and enforcing the exact issuer, application audience, expiry, and not-before claims. Signing keys are cached briefly and refreshed after a key mismatch.
+
+When `CF_ACCESS_REQUIRED=true` but the domain or AUD is missing, requests fail closed with HTTP 503. If all Access variables are absent, local development remains compatible with the existing account login. Cloudflare Access is an edge gate only: users must still sign in to AgentGuard, and the application continues to enforce organization membership and server-side roles. This implementation supports Cloudflare Access RS256 signing; do not switch the Access application to ML-DSA-44 without adding a compatible validator.

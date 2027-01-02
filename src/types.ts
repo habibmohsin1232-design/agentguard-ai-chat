@@ -2,6 +2,9 @@ export interface Env {
 	AI: Ai;
 	ASSETS: { fetch: (request: Request) => Promise<Response> };
 	DB: D1Database;
+	CF_ACCESS_REQUIRED?: string;
+	CF_ACCESS_TEAM_DOMAIN?: string;
+	CF_ACCESS_AUD?: string;
 	APP_ORIGIN?: string;
 	EMAIL_API_KEY?: string;
 	EMAIL_FROM?: string;
