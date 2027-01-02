@@ -868,6 +868,9 @@ describe("migration 0014 session SSO provenance", () => {
 			).run("s2", "o1", "password", samlIssuer, now)).toThrow();
 			expect(() => db.prepare(
 				"INSERT INTO session_auth_methods (session_id, organization_id, protocol, issuer, authenticated_at) VALUES (?, ?, ?, ?, ?)"
+			).run("s2", "o1", "oidc", samlIssuer, now)).toThrow();
+			expect(() => db.prepare(
+				"INSERT INTO session_auth_methods (session_id, organization_id, protocol, issuer, authenticated_at) VALUES (?, ?, ?, ?, ?)"
 			).run("s2", "o2", "saml", samlIssuer, now)).toThrow(/session_auth_method_tenant_mismatch/);
 			expect(() => db.prepare("UPDATE session_auth_methods SET issuer = ? WHERE session_id = ?").run("https://evil.example.test", "s1")).toThrow(/append.only/);
 			db.prepare("DELETE FROM sessions WHERE id = ?").run("s1");
