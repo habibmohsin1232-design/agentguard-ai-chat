@@ -348,7 +348,7 @@
               <label>Data classes (comma separated)<input name="dataClasses" maxlength="1000" placeholder="customer_data, pii"></label>
               <label>Capabilities (comma separated)<input name="capabilities" maxlength="1000" placeholder="read_only, tool_call"></label>
             </div>
-            <label><input name="sanctioned" type="checkbox"> This asset has been approved by the organization</label>
+            <div id="ai-asset-approval-field"><label><input name="sanctioned" type="checkbox"> This asset has been approved by the organization (Owner/Admin only)</label></div>
             <button type="submit">Register AI asset</button>
           </form>
           <div id="ai-asset-list" class="list"></div>
@@ -391,6 +391,18 @@
           <div id="ai-inspections-list" class="list"></div>
           <h3>Agent workflow traces</h3>
           <div id="ai-traces-list" class="list"></div>
+          <h3>Request a human approval</h3>
+          <p class="muted">This records a review request only. Approval does not execute a customer tool or automatically change customer systems.</p>
+          <form id="ai-approval-request-form" class="stack">
+            <div class="row">
+              <label>Proposed action<select name="action"><option value="block">Block</option><option value="redact">Redact</option><option value="restrict">Restrict</option><option value="quarantine">Quarantine</option><option value="revoke_mcp">Revoke MCP access</option><option value="disable_asset">Disable asset</option></select></label>
+              <label>Target type<select name="targetType"><option value="asset">AI asset</option><option value="trace">Workflow trace</option><option value="inspection">Runtime inspection</option><option value="incident">Incident</option><option value="mcp_server">MCP server</option><option value="policy">Policy</option></select></label>
+              <label>Target ID<input name="targetId" maxlength="200" required></label>
+            </div>
+            <label>Reason<textarea name="reason" maxlength="1000" rows="2"></textarea></label>
+            <button type="submit">Submit approval request</button>
+          </form>
+          <div id="ai-approval-request-message" class="notice" role="status"></div>
           <h3>Human approval queue</h3>
           <div id="ai-approvals-list" class="list"></div>
           <h3>AI gateway boundary</h3>
