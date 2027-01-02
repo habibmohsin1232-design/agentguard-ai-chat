@@ -133,13 +133,14 @@ export async function runScheduledMaintenance(env: Env, now = nowSeconds()): Pro
 
 export async function purgeOrganizationData(env: Env, orgId: string, actorId: string, now = nowSeconds()) {
 	const organization = await env.DB.prepare(
-		"SELECT chat_retention_days, assessment_retention_days, monitoring_retention_days FROM organizations WHERE id = ?"
-	).bind(orgId).first<{ chat_retention_days: number | null; assessment_retention_days: number | null; monitoring_retention_days: number | null }>();
+		"SELECT chat_retention_days, assessment_retention_days, monitoring_retention_days, ai_security_retention_days FROM organizations WHERE id = ?"
+	).bind(orgId).first<{ chat_retention_days: number | null; assessment_retention_days: number | null; monitoring_retention_days: number | null; ai_security_retention_days: number | null }>();
 	if (!organization) return null;
 	const retention = organizationRetention(env, organization);
 	const chatCutoff = now - retention.chatDays * 86400;
 	const assessmentCutoff = now - retention.assessmentDays * 86400;
 	const monitoringCutoff = now - retention.monitoringDays * 86400;
+	const aiSecurityCutoff = now - retention.aiSecurityDays * 86400;
 	const invitationCutoff = now - ACCEPTED_INVITATION_RETENTION_SECONDS;
 	const results = await env.DB.batch([
 		env.DB.prepare(
@@ -148,7 +149,12 @@ export async function purgeOrganizationData(env: Env, orgId: string, actorId: st
 		env.DB.prepare("DELETE FROM assessments WHERE organization_id = ? AND created_at <= ?").bind(orgId, assessmentCutoff),
 		env.DB.prepare("DELETE FROM invitations WHERE organization_id = ? AND (expires_at <= ? OR (accepted_at IS NOT NULL AND accepted_at <= ?))").bind(orgId, now, invitationCutoff),
 		env.DB.prepare("DELETE FROM monitoring_observations WHERE organization_id = ? AND received_at <= ?").bind(orgId, monitoringCutoff),
-		env.DB.prepare("DELETE FROM monitoring_incidents WHERE organization_id = ? AND status = 'resolved' AND resolved_at IS NOT NULL AND resolved_at <= ?").bind(orgId, monitoringCutoff)
+		env.DB.prepare("DELETE FROM monitoring_incidents WHERE organization_id = ? AND status = 'resolved' AND resolved_at IS NOT NULL AND resolved_at <= ?").bind(orgId, monitoringCutoff),
+		env.DB.prepare("DELETE FROM ai_inspections WHERE organization_id = ? AND created_at <= ?").bind(orgId, aiSecurityCutoff),
+		env.DB.prepare("DELETE FROM ai_traces WHERE organization_id = ? AND created_at <= ?").bind(orgId, aiSecurityCutoff),
+		env.DB.prepare("DELETE FROM ai_security_findings WHERE organization_id = ? AND status = 'resolved' AND updated_at <= ?").bind(orgId, aiSecurityCutoff),
+		env.DB.prepare("DELETE FROM ai_incidents WHERE organization_id = ? AND status IN ('resolved', 'closed') AND updated_at <= ?").bind(orgId, aiSecurityCutoff),
+		env.DB.prepare("DELETE FROM ai_enforcement_approvals WHERE organization_id = ? AND status IN ('approved', 'denied', 'expired') AND updated_at <= ?").bind(orgId, aiSecurityCutoff)
 	]);
 	const summary = {
 		chat_conversations_removed: results[0]?.meta.changes ?? 0,
@@ -156,6 +162,11 @@ export async function purgeOrganizationData(env: Env, orgId: string, actorId: st
 		invitations_removed: results[2]?.meta.changes ?? 0,
 		monitoring_observations_removed: results[3]?.meta.changes ?? 0,
 		monitoring_incidents_removed: results[4]?.meta.changes ?? 0,
+		ai_inspections_removed: results[5]?.meta.changes ?? 0,
+		ai_traces_removed: results[6]?.meta.changes ?? 0,
+		ai_resolved_findings_removed: results[7]?.meta.changes ?? 0,
+		ai_closed_incidents_removed: results[8]?.meta.changes ?? 0,
+		ai_decided_approvals_removed: results[9]?.meta.changes ?? 0,
 		generatedAt: now
 	};
 	await recordAuditEvent(env, orgId, actorId, "data.retention_purged", summary);
