@@ -88,8 +88,8 @@ jobs:
         run: |
           set -eu
           output="$(wrangler d1 migrations list agentguard-preview-db --remote --config wrangler.preview-migrations.jsonc)"
-          printf '%s\\n' "$output"
-          printf '%s\\n' "$output" | grep -Fq 'No migrations to apply!' || {
+          printf '%s\n' "$output"
+          printf '%s\n' "$output" | grep -Fq 'No migrations to apply!' || {
             echo "Preview D1 still has pending migrations; refusing to report success."
             exit 1
           }
