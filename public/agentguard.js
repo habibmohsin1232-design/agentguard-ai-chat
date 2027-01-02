@@ -1300,7 +1300,8 @@ async function loadAiSecurity() {
 	const base = "/api/orgs/" + encodeURIComponent(state.organizationId) + "/ai/";
 	const canManage = state.role !== "viewer";
 	const canEnforce = state.role === "owner" || state.role === "admin";
-	for (const id of ["ai-asset-form", "ai-mcp-form", "ai-policy-form"]) byId(id).hidden = !canManage;
+	for (const id of ["ai-asset-form", "ai-mcp-form", "ai-policy-form", "ai-approval-request-form"]) byId(id).hidden = !canManage;
+	byId("ai-asset-approval-field").hidden = !canEnforce;
 
 	const targets = [
 		["ai-security-status", base + "status"],
@@ -1665,6 +1666,31 @@ async function createAiMcpFromForm(event) {
 		await loadAiSecurity();
 	} catch (error) {
 		setNotice("ai-security-message", aiErrorText(error) + " Verify your identity in Account security when step-up is required.", "error");
+	}
+}
+
+async function createAiApprovalRequestFromForm(event) {
+	event.preventDefault();
+	const form = event.currentTarget;
+	const values = new FormData(form);
+	const targetId = String(values.get("targetId") || "").trim();
+	if (!targetId) {
+		setNotice("ai-approval-request-message", "Enter the target ID for this approval request.", "error");
+		return;
+	}
+	const reason = String(values.get("reason") || "").trim();
+	try {
+		await api("/api/orgs/" + encodeURIComponent(state.organizationId) + "/ai/approvals", "POST", {
+			action: values.get("action"),
+			targetType: values.get("targetType"),
+			targetId,
+			reason
+		});
+		form.reset();
+		setNotice("ai-approval-request-message", "Human approval request recorded. No customer action was executed.", "success");
+		await loadAiSecurity();
+	} catch (error) {
+		setNotice("ai-approval-request-message", aiErrorText(error) + " Verify your identity in Account security when step-up is required.", "error");
 	}
 }
 
@@ -2045,6 +2071,7 @@ async function bootstrap() {
 	byId("ai-asset-form").addEventListener("submit", createAiAssetFromForm);
 	byId("ai-mcp-form").addEventListener("submit", createAiMcpFromForm);
 	byId("ai-policy-form").addEventListener("submit", createAiPolicyFromForm);
+	byId("ai-approval-request-form").addEventListener("submit", createAiApprovalRequestFromForm);
 	byId("monitoring-refresh").addEventListener("click", () => loadMonitoring());
 	byId("monitoring-config-form").addEventListener("submit", async event => {
 		event.preventDefault();
